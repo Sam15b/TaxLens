@@ -24,9 +24,8 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from eval.run_eval import load_subset
+from eval.run_eval import langsmith_client, load_subset
 from eval.schema import GOLDEN_VERSION, GoldenItem
-from taxlens.config import settings
 
 SUBSETS = ("all", "ci")
 DESCRIPTION = "TaxLens golden set {version} ({subset}): Indian tax/legal QA with cited sources."
@@ -78,12 +77,7 @@ def upload(client: Any, subset: str, items: Sequence[GoldenItem], *, replace: bo
 
 
 def get_client() -> Any:
-    key = settings.langsmith_api_key.get_secret_value() if settings.langsmith_api_key else ""
-    if not key:
-        raise SystemExit("LANGSMITH_API_KEY is not set (add it to .env)")
-    from langsmith import Client
-
-    return Client(api_key=key)
+    return langsmith_client()
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -1,7 +1,9 @@
 """The eval runner with fakes: no keys, no network."""
 
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -9,6 +11,7 @@ import pytest
 from eval import run_eval
 from eval.evaluators import hit_at_5, refusal_correct
 from eval.schema import GoldenItem
+from taxlens.agent.prompts import PROMPT_VERSION
 from tests.fakes import FakeVectorStore, ScriptedChatModel, corpus_chunks, wire_qa
 
 
@@ -135,6 +138,83 @@ def test_full_run_with_fakes(
     assert metrics["citation_validity"] == 1 and metrics["must_include_rate"] == 1
     assert metrics["refusal_accuracy"] == 1 and metrics["calc_exact"] is None
     assert report["items"][0]["route"] == "qa" and report["meta"]["judge"] is None
+
+
+class FakeExperiment(list[dict[str, Any]]):
+    experiment_name = "k8-alpha05-1a2b"
+    url = "https://smith.langchain.com/o/x/datasets/y/compare?selectedSessions=z"
+
+
+def test_langsmith_experiment_with_a_fake_evaluate(
+    monkeypatch: pytest.MonkeyPatch, store: FakeVectorStore, tmp_path: Path
+) -> None:
+    """evaluate() runs each example's inputs through the target and every evaluator against the
+    example's outputs (the golden row); the rows come back as the local results JSON."""
+    import langsmith
+
+    # One scripted reply: the second question's generate call fails (an errored run).
+    wire_qa(monkeypatch, store, ScriptedChatModel("TDS is 10% on professional fees [S1]."))
+    golden = [item("q001", must_include=["10%"]), item("q002", must_include=["10%"])]
+    monkeypatch.setattr(run_eval, "load_subset", lambda _: golden)
+    monkeypatch.setattr(run_eval, "langsmith_client", lambda: "client")
+    calls: dict[str, Any] = {}
+
+    def fake_evaluate(target: Any, /, **kw: Any) -> FakeExperiment:
+        calls.update(kw)
+        rows = FakeExperiment()
+        start = datetime(2026, 11, 28, tzinfo=UTC)
+        for g in golden:
+            example = SimpleNamespace(inputs={"question": g.question}, outputs=g.model_dump())
+            try:
+                outputs, error = target(example.inputs), None
+            except Exception as exc:  # LangSmith records the error on the run
+                outputs, error = None, repr(exc)
+            results = [
+                SimpleNamespace(**fn(outputs, example.outputs), comment=None)
+                for fn in kw["evaluators"]
+                if outputs is not None
+            ]
+            run = SimpleNamespace(
+                outputs=outputs,
+                error=error,
+                start_time=start,
+                end_time=start + timedelta(milliseconds=250),
+            )
+            rows.append(
+                {"run": run, "example": example, "evaluation_results": {"results": results}}
+            )
+        return rows
+
+    monkeypatch.setattr(langsmith, "evaluate", fake_evaluate)
+    out = tmp_path / "r.json"
+    argv = ["--subset", "ci", "--no-judge", "--langsmith", "--experiment", "k8-alpha05"]
+    assert run_eval.main([*argv, "--out", str(out), "--concurrency", "1"]) == 0
+
+    assert calls["data"] == "taxlens-golden-ci" and calls["experiment_prefix"] == "k8-alpha05"
+    assert calls["client"] == "client" and calls["max_concurrency"] == 1
+    md = calls["metadata"]
+    assert md["prompt_version"] == PROMPT_VERSION and md["k"] and md["model"]
+    assert "hybrid_alpha" in md and md["golden_version"] == "v1"
+
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report["meta"]["experiment"] == "k8-alpha05-1a2b"
+    assert report["meta"]["url"].startswith("https://smith.langchain.com/")
+    first, second = report["items"]
+    assert first["id"] == "q001" and first["scores"]["hit@5"] == 1 and first["latency_ms"] == 250
+    assert first["error"] is None and first["route"] == "qa"
+    assert second["id"] == "q002" and "IndexError" in second["error"] and second["scores"] == {}
+    summary = report["summary"]
+    assert summary["n"] == 2 and summary["errors"] == 1 and summary["metrics"]["hit@5"] == 1.0
+
+
+def test_from_langsmith_row_blanks_scores_of_a_failed_run() -> None:
+    run = SimpleNamespace(outputs=None, error="boom", start_time=None, end_time=None)
+    example = SimpleNamespace(outputs={"id": "q009", "category": "calc", "question": "?"})
+    res = SimpleNamespace(key="calc_exact", score=0, comment=None)
+    row = {"run": run, "example": example, "evaluation_results": {"results": [res]}}
+    got = run_eval.from_langsmith_row(row)
+    assert got["id"] == "q009" and got["error"] == "boom"
+    assert got["scores"] == {"calc_exact": None} and got["latency_ms"] == 0
 
 
 def test_local_index_is_built_once_then_cached(

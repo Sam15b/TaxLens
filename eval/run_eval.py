@@ -3,6 +3,7 @@
     uv run python -m eval.run_eval --subset ci                     # graph + Pinecone + LLM judge
     uv run python -m eval.run_eval --subset all --out eval/results.json
     uv run python -m eval.run_eval --local-index --retrieval-only  # offline: no keys needed
+    uv run python -m eval.run_eval --subset ci --langsmith --experiment k8-alpha05
 
 Modes:
 - default: the full answer graph (router, retrieval, generation, calc) per question, scored by the
@@ -10,6 +11,12 @@ Modes:
 - ``--retrieval-only``: only the retrieval step, scored by hit@5 and MRR (no LLM calls).
 - ``--local-index``: search an in-memory dense index built from ``data/raw`` (cached in
   ``var/``) instead of Pinecone. It has no sparse side, so it is a dense-only baseline.
+- ``--langsmith --experiment <name>``: run as a LangSmith experiment on the dataset
+  ``taxlens-golden-<subset>`` (upload it first: scripts/upload_golden_to_langsmith.py), with the
+  model, k, alpha and prompt version as experiment metadata. The per-example scores land in
+  LangSmith, and the same results JSON is written locally, so check_thresholds.py gates either.
+  Every example is a trace against the free Developer plan's monthly allowance: use
+  ``--subset ci`` for experiments and leave full runs to the nightly job.
 
 Free tiers: two questions run at a time, and calls that hit a rate limit (429) are retried with
 exponential backoff. Output: per-item results plus a summary (mean per metric, per category,
@@ -44,6 +51,7 @@ from eval.evaluators import (
 )
 from eval.schema import GOLDEN_VERSION, GoldenItem
 from eval.validate_golden import GOLDEN, SUBSETS, load_golden
+from taxlens.agent.prompts import PROMPT_VERSION
 from taxlens.config import settings
 from taxlens.storage.models import PUBLIC_WORKSPACE_ID
 
@@ -184,6 +192,32 @@ def _record(d: dict[str, Any]) -> Any:
 # ── running and scoring ──────────────────────────────────────────────────────
 
 
+def _item_result(
+    ref: dict[str, Any],
+    outputs: dict[str, Any],
+    scores: dict[str, Any],
+    comments: dict[str, str],
+    latency_ms: int,
+    error: str | None,
+) -> dict[str, Any]:
+    return {
+        "id": ref.get("id"),
+        "category": ref.get("category"),
+        "question": ref.get("question"),
+        "answer": outputs.get("answer", ""),
+        "route": outputs.get("route"),
+        "top_hits": [
+            {k: h.get(k) for k in ("act", "section", "circular_no", "notification_no", "page")}
+            for h in (outputs.get("hits") or [])[:5]
+        ],
+        "scores": scores,
+        "comments": comments,
+        "latency_ms": latency_ms,
+        "tokens": outputs.get("tokens", 0),
+        "error": error,
+    }
+
+
 def score_item(
     item: GoldenItem, target: Target, evaluators: list[Callable[..., dict[str, Any]]]
 ) -> dict[str, Any]:
@@ -206,22 +240,7 @@ def score_item(
         scores[result["key"]] = result["score"]
         if result.get("comment"):
             comments[result["key"]] = result["comment"]
-    return {
-        "id": item.id,
-        "category": item.category,
-        "question": item.question,
-        "answer": outputs.get("answer", ""),
-        "route": outputs.get("route"),
-        "top_hits": [
-            {k: h.get(k) for k in ("act", "section", "circular_no", "notification_no", "page")}
-            for h in (outputs.get("hits") or [])[:5]
-        ],
-        "scores": scores,
-        "comments": comments,
-        "latency_ms": latency_ms,
-        "tokens": outputs.get("tokens", 0),
-        "error": error,
-    }
+    return _item_result(ref, outputs, scores, comments, latency_ms, error)
 
 
 def _mean(values: list[Any]) -> float | None:
@@ -287,6 +306,71 @@ def run(
         return list(pool.map(lambda i: score_item(i, target, evaluators), items))
 
 
+# ── LangSmith experiments ────────────────────────────────────────────────────
+
+
+def langsmith_client() -> Any:
+    """A LangSmith client keyed from settings (values in .env are not exported to os.environ)."""
+    key = settings.langsmith_api_key.get_secret_value() if settings.langsmith_api_key else ""
+    if not key:
+        raise SystemExit("LANGSMITH_API_KEY is not set (add it to .env)")
+    from langsmith import Client
+
+    return Client(api_key=key)
+
+
+def from_langsmith_row(row: Any) -> dict[str, Any]:
+    """One ExperimentResultRow (run, example, evaluation_results) as a local result item."""
+    run, example = row["run"], row["example"]
+    scores: dict[str, Any] = {}
+    comments: dict[str, str] = {}
+    for res in row["evaluation_results"]["results"]:
+        scores[res.key] = res.score
+        if res.comment:
+            comments[res.key] = res.comment
+    error = run.error or None
+    if error:  # as in score_item: a failed run scores nothing
+        scores = dict.fromkeys(scores)
+    latency_ms = (
+        round((run.end_time - run.start_time).total_seconds() * 1000) if run.end_time else 0
+    )
+    ref, outputs = example.outputs or {}, run.outputs or {}
+    return _item_result(ref, outputs, scores, comments, latency_ms, error)
+
+
+def run_langsmith(
+    subset: str,
+    target: Target,
+    evaluators: list[Callable[..., dict[str, Any]]],
+    *,
+    experiment: str,
+    metadata: dict[str, Any],
+    concurrency: int = CONCURRENCY,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Run ``taxlens-golden-<subset>`` as a LangSmith experiment.
+
+    Returns the local result items and ``{"experiment", "url"}``.
+    """
+    from langsmith import evaluate
+
+    def ls_target(inputs: dict[str, Any]) -> dict[str, Any]:
+        # The targets read only the question; the reference row is the example's outputs.
+        return target(GoldenItem.model_construct(question=inputs["question"]))
+
+    results = evaluate(
+        ls_target,
+        data=f"taxlens-golden-{subset}",
+        evaluators=evaluators,
+        experiment_prefix=experiment,
+        description=f"TaxLens eval: {experiment}",
+        metadata=metadata,
+        max_concurrency=concurrency,
+        client=langsmith_client(),
+    )
+    rows = [from_langsmith_row(r) for r in results]
+    return rows, {"experiment": results.experiment_name, "url": getattr(results, "url", None)}
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Run the golden set and score it.")
     p.add_argument("--subset", default="all", help="all, or a subset name in eval/subsets.yaml")
@@ -296,6 +380,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--raw", type=Path, default=ROOT / "data" / "raw", help="PDFs for --local-index")
     p.add_argument("--no-judge", action="store_true", help="skip the LLM judge")
     p.add_argument("--concurrency", type=int, default=CONCURRENCY)
+    p.add_argument("--langsmith", action="store_true", help="run as a LangSmith experiment")
+    p.add_argument("--experiment", default="baseline", help="LangSmith experiment name prefix")
     a = p.parse_args(argv)
 
     items = load_subset(a.subset)
@@ -311,32 +397,45 @@ def main(argv: list[str] | None = None) -> int:
         target = graph_target
         evaluators = [*DETERMINISTIC, *([] if a.no_judge else [answer_correctness])]
 
-    started = time.monotonic()
-    results = run(items, target, evaluators, a.concurrency)
-    summary = summarise(results)
-    report = {
-        "meta": {
-            "golden_version": GOLDEN_VERSION,
-            "subset": a.subset,
-            "mode": "retrieval-only" if a.retrieval_only else "full",
-            "store": "local dense (BGE only)"
-            if a.local_index
-            else f"pinecone {settings.pinecone_index}",
-            "model": None if a.retrieval_only else settings.llm_model,
-            "judge": None if (a.retrieval_only or a.no_judge) else settings.judge_model,
-            "embedding": settings.embedding_model,
-            "hybrid_alpha": None if a.local_index else settings.hybrid_alpha,
-            "k": settings.retrieval_k,
-            "run_at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "seconds": round(time.monotonic() - started, 1),
-        },
-        "summary": summary,
-        "items": results,
+    meta: dict[str, Any] = {
+        "golden_version": GOLDEN_VERSION,
+        "subset": a.subset,
+        "mode": "retrieval-only" if a.retrieval_only else "full",
+        "store": "local dense (BGE only)"
+        if a.local_index
+        else f"pinecone {settings.pinecone_index}",
+        "model": None if a.retrieval_only else settings.llm_model,
+        "judge": None if (a.retrieval_only or a.no_judge) else settings.judge_model,
+        "embedding": settings.embedding_model,
+        "hybrid_alpha": None if a.local_index else settings.hybrid_alpha,
+        "k": settings.retrieval_k,
+        "prompt_version": PROMPT_VERSION,
     }
+    started = time.monotonic()
+    if a.langsmith:
+        results, experiment = run_langsmith(
+            a.subset,
+            target,
+            evaluators,
+            experiment=a.experiment,
+            metadata=meta,
+            concurrency=a.concurrency,
+        )
+        meta |= experiment
+    else:
+        results = run(items, target, evaluators, a.concurrency)
+    summary = summarise(results)
+    meta |= {
+        "run_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "seconds": round(time.monotonic() - started, 1),
+    }
+    report = {"meta": meta, "summary": summary, "items": results}
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(markdown(summary))
     print(f"\nwrote {a.out}")
+    if meta.get("url"):
+        print(f"LangSmith experiment {meta['experiment']}: {meta['url']}")
     return 0
 
 
