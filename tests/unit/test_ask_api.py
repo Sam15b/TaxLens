@@ -36,6 +36,8 @@ def test_ask_returns_a_cited_answer(
     assert body["found"] is True and body["route"] == "qa" and body["answer"] == CITED
     assert body["disclaimer"] == DISCLAIMER and body["prompt_version"] == PROMPT_VERSION
     assert body["model"] and body["calculation"] is None
+    assert body["trace_id"] is None  # tracing is off in tests
+    assert len(r.headers["X-Request-Id"]) == 32  # a fresh uuid4 hex
     [c] = body["citations"]
     assert c == {
         "ref": "S1",
@@ -134,3 +136,22 @@ def test_refuse_route(
     wire_qa(monkeypatch, store, ScriptedChatModel(), route="refuse")
     body = client.post("/ask", json={"question": "Write a poem"}).json()
     assert (body["route"], body["found"], body["citations"]) == ("refuse", False, [])
+
+
+def test_every_response_has_a_request_id(client: TestClient) -> None:
+    ids = {client.get("/health").headers["X-Request-Id"] for _ in range(3)}
+    assert len(ids) == 3  # one per request
+    assert client.post("/ask", json={"question": "hi"}).headers["X-Request-Id"]  # 422 too
+
+
+@pytest.mark.parametrize(
+    ("sent", "kept"),
+    [("gw-1234.abc_DEF", True), ("bad id <script>", False), ("x" * 65, False), ("", False)],
+)
+def test_a_caller_request_id_is_kept_only_when_it_looks_like_one(
+    client: TestClient, sent: str, kept: bool
+) -> None:
+    got = client.get("/health", headers={"X-Request-Id": sent}).headers["X-Request-Id"]
+    assert (got == sent) is kept
+    if not kept:
+        assert len(got) == 32
