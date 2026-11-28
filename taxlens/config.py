@@ -76,6 +76,7 @@ class Settings(BaseSettings):
     # ── Observability ────────────────────────────────────────────────
     phoenix_collector_endpoint: str | None = "http://localhost:6006/v1/traces"
     langsmith_project: str = "taxlens"
+    langsmith_api_key: SecretStr | None = None  # datasets + experiments (free Developer plan)
 
 
 @lru_cache
