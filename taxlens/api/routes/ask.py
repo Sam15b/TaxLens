@@ -11,6 +11,7 @@ from fastapi import APIRouter
 from taxlens.agent.citations import is_not_found
 from taxlens.agent.graph import get_graph
 from taxlens.agent.prompts import PROMPT_VERSION
+from taxlens.api.middleware import current_request_id
 from taxlens.api.schemas import (
     AskRequest,
     AskResponse,
@@ -19,13 +20,13 @@ from taxlens.api.schemas import (
     TaxResultOut,
 )
 from taxlens.llm.providers import model_name
-from taxlens.observability.tracing import request_span
+from taxlens.observability.tracing import current_trace_id, request_span
 from taxlens.storage.models import PUBLIC_WORKSPACE_ID
 
 router = APIRouter(tags=["ask"])
 
 
-def to_response(result: dict[str, Any]) -> AskResponse:
+def to_response(result: dict[str, Any], trace_id: str | None = None) -> AskResponse:
     answer = result.get("answer", "")
     route = result.get("route", "qa")
     citations = [CitationOut.model_validate(c) for c in result.get("citations") or []]
@@ -43,6 +44,7 @@ def to_response(result: dict[str, Any]) -> AskResponse:
         prompt_version=PROMPT_VERSION,
         model=model_name(),
         calculation=calculation,
+        trace_id=trace_id,
     )
 
 
@@ -52,7 +54,9 @@ def to_response(result: dict[str, Any]) -> AskResponse:
     responses={503: {"model": ErrorResponse, "description": "No LLM provider available"}},
 )
 def ask(req: AskRequest) -> AskResponse:
-    with request_span("ask", prompt_version=PROMPT_VERSION) as span:
+    with request_span(
+        "ask", prompt_version=PROMPT_VERSION, request_id=current_request_id() or ""
+    ) as span:
         result = get_graph().invoke(
             {
                 "mode": "ask",
@@ -64,4 +68,5 @@ def ask(req: AskRequest) -> AskResponse:
             }
         )
         span.set_attribute("route", result.get("route", "qa"))
-    return to_response(result)
+        trace_id = current_trace_id()  # None when tracing is off
+    return to_response(result, trace_id)

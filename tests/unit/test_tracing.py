@@ -66,7 +66,9 @@ def test_ask_is_one_trace_with_node_spans(
     wire_qa(monkeypatch, store, ScriptedChatModel(CITED))
     get_graph.cache_clear()
 
-    r = TestClient(create_app()).post("/ask", json={"question": "TDS rate on fees?"})
+    r = TestClient(create_app()).post(
+        "/ask", json={"question": "TDS rate on fees?"}, headers={"X-Request-Id": "req-42"}
+    )
     assert r.status_code == 200
 
     spans = exporter.get_finished_spans()
@@ -78,7 +80,9 @@ def test_ask_is_one_trace_with_node_spans(
     assert root.attributes is not None
     assert root.attributes["prompt_version"] == PROMPT_VERSION
     assert root.attributes["route"] == "qa"
+    assert root.attributes["request_id"] == "req-42"
     assert {s.context.trace_id for s in spans} == {root.context.trace_id}  # all one trace
+    assert r.json()["trace_id"] == format(root.context.trace_id, "032x")  # findable in Phoenix
 
 
 def test_question_text_is_not_a_root_span_attribute(

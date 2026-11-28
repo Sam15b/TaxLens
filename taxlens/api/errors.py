@@ -9,7 +9,9 @@ from taxlens.llm.providers import ProviderUnavailableError
 
 def error_response(status: int, code: str, message: str, request: Request) -> JSONResponse:
     body = ErrorResponse(
-        error=ErrorBody(code=code, message=message, request_id=request.headers.get("x-request-id"))
+        error=ErrorBody(
+            code=code, message=message, request_id=getattr(request.state, "request_id", None)
+        )
     )
     return JSONResponse(status_code=status, content=body.model_dump())
 
