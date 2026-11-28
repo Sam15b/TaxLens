@@ -9,10 +9,12 @@ from taxlens import __version__
 from taxlens.api.errors import install_error_handlers
 from taxlens.api.routes import ask, health
 from taxlens.logging_config import configure_logging
+from taxlens.observability.tracing import setup_tracing
 
 
 def create_app() -> FastAPI:
     configure_logging()
+    setup_tracing()  # no-op without PHOENIX_COLLECTOR_ENDPOINT
     app = FastAPI(
         title="TaxLens",
         version=__version__,
@@ -24,7 +26,7 @@ def create_app() -> FastAPI:
     install_error_handlers(app)
     app.include_router(health.router)
     app.include_router(ask.router)
-    # Week 3: auth, ingest, review, redact routers + tracing setup
+    # Week 3: auth, ingest, review, redact routers
     return app
 
 

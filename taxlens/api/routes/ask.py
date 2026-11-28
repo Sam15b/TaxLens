@@ -19,6 +19,7 @@ from taxlens.api.schemas import (
     TaxResultOut,
 )
 from taxlens.llm.providers import model_name
+from taxlens.observability.tracing import request_span
 from taxlens.storage.models import PUBLIC_WORKSPACE_ID
 
 router = APIRouter(tags=["ask"])
@@ -51,14 +52,16 @@ def to_response(result: dict[str, Any]) -> AskResponse:
     responses={503: {"model": ErrorResponse, "description": "No LLM provider available"}},
 )
 def ask(req: AskRequest) -> AskResponse:
-    result = get_graph().invoke(
-        {
-            "mode": "ask",
-            "question": req.question,
-            "workspace_ids": [PUBLIC_WORKSPACE_ID],
-            "filters": req.filters.to_search_filters() if req.filters else None,
-            "top_k": req.top_k,
-            "attempts": 0,
-        }
-    )
+    with request_span("ask", prompt_version=PROMPT_VERSION) as span:
+        result = get_graph().invoke(
+            {
+                "mode": "ask",
+                "question": req.question,
+                "workspace_ids": [PUBLIC_WORKSPACE_ID],
+                "filters": req.filters.to_search_filters() if req.filters else None,
+                "top_k": req.top_k,
+                "attempts": 0,
+            }
+        )
+        span.set_attribute("route", result.get("route", "qa"))
     return to_response(result)

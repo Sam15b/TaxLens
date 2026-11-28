@@ -4,14 +4,18 @@
 SQLite runs everywhere; the Cosmos DB backend joins the list once it exists.
 """
 
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from taxlens.storage.base import Repository
-from taxlens.storage.sqlite_repo import SqliteRepository
-from tests.fakes import FakeVectorStore
+# Tests run untraced, even with a PHOENIX_COLLECTOR_ENDPOINT in .env (set before settings load).
+os.environ["PHOENIX_COLLECTOR_ENDPOINT"] = ""
+
+from taxlens.storage.base import Repository  # noqa: E402
+from taxlens.storage.sqlite_repo import SqliteRepository  # noqa: E402
+from tests.fakes import FakeVectorStore  # noqa: E402
 
 REPOSITORY_BACKENDS = ["sqlite"]
 
