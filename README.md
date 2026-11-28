@@ -16,8 +16,10 @@ names, phone numbers) **before** any text reaches an LLM.
 > `[S#]` citations or "not found". Sprint 2, days 7–8: the LangGraph router (qa / calc / refuse)
 > with guards and a citation retry loop, and a deterministic FY 2025-26 tax calculator (the LLM
 > only extracts the inputs). Days 9–10: a 100-question golden set checked against the source text,
-> deterministic evaluators plus an LLM judge, and an eval runner. Next: the first eval baseline,
-> then LangSmith experiments and Phoenix tracing
+> deterministic evaluators plus an LLM judge, and an eval runner. Day 11: Phoenix tracing
+> (one trace per request, `trace_id` + `X-Request-Id` in responses), LangSmith datasets and
+> experiments, and an eval gate that fails on floors or regressions. Next: the first eval
+> baseline and the retrieval experiments
 > ([progress](docs/04-build-guide.md#week-2--router-calculator-golden-set-langsmith-phoenix)).
 
 ## Why it's interesting

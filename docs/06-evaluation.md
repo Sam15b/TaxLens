@@ -85,12 +85,22 @@ uv run python -m eval.validate_golden                          # 100 rows, 7 cat
 uv run python -m eval.run_eval --subset ci                     # graph + Pinecone + LLM judge
 uv run python -m eval.run_eval --subset all --out eval/results.json
 uv run python -m eval.run_eval --local-index --retrieval-only  # offline: no keys needed
+
+# LangSmith (day 11): upload the datasets once, then run experiments against them
+uv run python -m scripts.upload_golden_to_langsmith            # taxlens-golden-all / -ci
+uv run python -m eval.run_eval --subset ci --langsmith --experiment k8-alpha05
 ```
 
 `--local-index` searches an in-memory **dense-only** index built from `data/raw` (cached in
 `var/`), and `--retrieval-only` scores retrieval without calling an LLM. Together they give a
-retrieval baseline with no keys at all. The LangSmith path below (`--langsmith`) comes with the
-experiments.
+retrieval baseline with no keys at all.
+
+`--langsmith` runs the same targets and evaluators through `langsmith.evaluate`, with model, judge,
+k, alpha, embedding and prompt version as experiment metadata, and still writes the local results
+JSON so the gate (§ 6.5) works on either path. The upload script is idempotent: it skips a
+dataset already at this `GOLDEN_VERSION`, and recreates one only with `--replace`. Every example
+in an experiment is a trace on the free Developer plan's monthly allowance, so run experiments on
+`--subset ci` and leave the full set to the nightly job.
 
 ```python
 # eval/run_eval.py (sketch)
@@ -159,6 +169,18 @@ Put these in a results table in the README. Interviewers like seeing the reasoni
 | E8 | Pinecone hosted reranker on top 20 → top 8 | Better precision, more latency + rerank quota |
 
 ## 6.5 The CI eval gate
+
+The gate is built (day 11):
+
+```powershell
+uv run python -m eval.check_thresholds                       # eval/results.json vs eval/baseline.json
+uv run python -m eval.check_thresholds r.json --allow-missing  # e.g. a retrieval-only run
+```
+
+It writes `eval/summary.md` and exits 1 on failure. Beyond the sketch below: a `null` metric (no
+applicable rows, e.g. no calc questions) is shown as n/a; a metric missing from the results fails
+unless `--allow-missing`; more than `[run] max_error_rate` (5%) errored questions fails the run;
+and with no `baseline.json` yet, only the floors apply.
 
 ```toml
 # eval/thresholds.toml

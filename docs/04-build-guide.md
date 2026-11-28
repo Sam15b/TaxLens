@@ -358,9 +358,13 @@ are clean.
 
 ### Tasks
 
-> **Progress (2026-11-10):** Sprint 2 days 7–10 are done. The graph has its full shape (guards,
+> **Progress (2026-11-28):** Sprint 2 days 7–11 are done. The graph has its full shape (guards,
 > router, retry loop, NOT_FOUND exit, calc) and every path is tested. The FY 2025-26 rules were
 > checked against the Income Tax Department's slab table; 87A marginal relief is included.
+> Day 11 added Phoenix tracing (one trace per `/ask`, a span per graph node, `trace_id` and
+> `X-Request-Id` in responses), the LangSmith dataset upload and `--langsmith` experiments, and
+> the threshold gate (`eval/check_thresholds.py`). Still to do with the API keys: the first live
+> trace and screenshot, the dataset upload, and the experiments themselves (day 12).
 
 - [x] Full LangGraph: `input_guard` (stub), `route`, `calc`, retry loop on bad citations
 - [x] `tools/tax_calculator.py` + YAML rules + 25+ unit tests
@@ -369,8 +373,12 @@ are clean.
 - [x] `eval/run_eval.py` + evaluators, with results stored as JSON. The first baseline
       (`eval/baseline.json`) is still to be recorded: a full run needs the API keys, and the
       offline `--local-index --retrieval-only` run needs a few minutes of free memory
-- [ ] LangSmith dataset + experiments: chunk size, k, hybrid vs vector-only, query prefix
-- [ ] `observability/tracing.py`: Phoenix with LangChain + LlamaIndex instrumentation
+- [x] LangSmith tooling: `scripts/upload_golden_to_langsmith.py` (idempotent, versioned datasets)
+      and `run_eval --langsmith --experiment <name>` with run metadata
+- [ ] LangSmith experiments: chunk size, k, hybrid vs vector-only, query prefix (day 12)
+- [x] `observability/tracing.py`: Phoenix with LangChain + LlamaIndex instrumentation; `/ask`
+      returns `trace_id`, every response has `X-Request-Id`
+- [x] `eval/check_thresholds.py`: floors + regression vs baseline, `eval/summary.md`, exit 1 on failure
 
 ### The graph
 
