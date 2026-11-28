@@ -1,5 +1,6 @@
-# CI eval gate. See docs/06-evaluation.md § 6.5.
-[absolute]
+# CI eval gate, read by eval/check_thresholds.py. See docs/06-evaluation.md § 6.5.
+
+[absolute]                 # hard floor for each metric
 "hit@5"            = 0.85
 citation_precision = 0.85
 citation_validity  = 0.98
@@ -8,6 +9,9 @@ answer_correctness = 0.70
 refusal_accuracy   = 0.85
 calc_exact         = 1.00
 
-[regression]
+[regression]               # max allowed drop vs eval/baseline.json
 default = 0.03
-answer_correctness = 0.05
+answer_correctness = 0.05  # the judge is noisier
+
+[run]
+max_error_rate = 0.05      # more errored questions than this fails the run, whatever the scores
