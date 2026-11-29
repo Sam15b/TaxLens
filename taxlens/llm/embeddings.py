@@ -5,14 +5,16 @@ Pinecone index uses ``dotproduct`` (needed for hybrid dense + sparse search), an
 unit vectors are cosine similarities. See docs/01-architecture.md § 1.3 A.
 
 Queries go through ``query_embed``, which applies the model's query instruction if it has one.
-Passages go through ``passage_embed``.
+Passages go through ``passage_embed``. The sparse side (SPLADE) is here too, so the Pinecone store
+and the local hybrid store used by the experiments encode text the same way.
 """
 
 import math
 from collections.abc import Iterable, Sequence
 from functools import lru_cache
+from typing import Any
 
-from fastembed import TextEmbedding
+from fastembed import SparseTextEmbedding, TextEmbedding
 
 from taxlens.config import settings
 
@@ -42,3 +44,26 @@ def embed_texts(texts: Sequence[str]) -> list[list[float]]:
 def embed_query(text: str) -> list[float]:
     """The unit vector for a search query."""
     return _unit(next(iter(get_embedder().query_embed(text))))
+
+
+# ── sparse (SPLADE): the keyword side of hybrid search ──────────────────────
+
+SPARSE_BATCH = 16
+
+Sparse = dict[str, list[Any]]  # {"indices": [...], "values": [...]}, as Pinecone takes it
+
+
+@lru_cache
+def get_sparse_embedder() -> SparseTextEmbedding:
+    """The SPLADE model, loaded once per process (downloaded to ``FASTEMBED_CACHE_PATH``)."""
+    return SparseTextEmbedding(settings.sparse_model, cache_dir=settings.fastembed_cache_path)
+
+
+def embed_sparse(texts: Sequence[str]) -> list[Sparse]:
+    """SPLADE vectors, computed locally (no API quota). Queries and passages use the same model."""
+    if not texts:
+        return []
+    return [
+        {"indices": e.indices.tolist(), "values": e.values.tolist()}
+        for e in get_sparse_embedder().embed(list(texts), batch_size=SPARSE_BATCH)
+    ]

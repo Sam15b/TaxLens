@@ -11,7 +11,6 @@ See docs/01-architecture.md § 1.3 B.
 """
 
 from collections.abc import Sequence
-from functools import cached_property
 from itertools import batched
 from typing import Any
 
@@ -23,7 +22,6 @@ from taxlens.retrieval.query_parser import section_refs_in
 from taxlens.storage.models import PUBLIC_WORKSPACE_ID
 
 UPSERT_BATCH = 100  # records per request: stays under Pinecone's 2 MB request limit
-SPARSE_BATCH = 16
 BOOST_TOP_K = 10
 
 Sparse = dict[str, list[Any]]  # {"indices": [...], "values": [...]}
@@ -75,18 +73,11 @@ class PineconeStore:
             section_boost=settings.section_boost,
         )
 
-    @cached_property
-    def _splade(self) -> Any:
-        from fastembed import SparseTextEmbedding
-
-        return SparseTextEmbedding(settings.sparse_model, cache_dir=settings.fastembed_cache_path)
-
     def sparse(self, texts: Sequence[str]) -> list[Sparse]:
         """SPLADE vectors, computed locally (no API quota)."""
-        return [
-            {"indices": e.indices.tolist(), "values": e.values.tolist()}
-            for e in self._splade.embed(list(texts), batch_size=SPARSE_BATCH)
-        ]
+        from taxlens.llm.embeddings import embed_sparse
+
+        return embed_sparse(texts)
 
     # ── writes ──────────────────────────────────────────────────────────────
 
