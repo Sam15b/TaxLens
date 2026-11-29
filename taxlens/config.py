@@ -37,6 +37,11 @@ class Settings(BaseSettings):
     sparse_model: str = "prithivida/Splade_PP_en_v1"
     fastembed_cache_path: str = ".models"  # ONNX model files, downloaded on first use
 
+    # ── Chunking (applied at ingestion: re-seed after changing) ──────
+    chunk_size: int = 512  # tokens, including the contextual header
+    chunk_overlap: int = 64
+    contextual_header: bool = True  # "Act | Section 80C: ..." prepended to every chunk
+
     # ── Vector store (Pinecone Starter plan) ─────────────────────────
     vector_backend: Literal["pinecone", "qdrant", "oracle"] = "pinecone"
     # Passed to the SDK explicitly: values in .env are not exported to the process environment.
@@ -47,6 +52,7 @@ class Settings(BaseSettings):
     pinecone_namespace_prefix: str = ""  # CI sets "ci-<run_id>-"
     hybrid_alpha: float = 0.5  # 1 = dense only, 0 = sparse only
     retrieval_k: int = 8
+    section_boost: bool = True  # second, section-filtered query merged by RRF
     qdrant_url: str = "http://localhost:6333"
     oracle_dsn: str = "localhost:1521/FREEPDB1"
     oracle_user: str = "taxlens"

@@ -10,7 +10,7 @@ Income-tax Acts (1961 and 2025), CBDT circulars and GST notifications, and every
 sources. It reviews uploaded client documents, and it masks personal data (PAN, Aadhaar, GSTIN,
 names, phone numbers) **before** any text reaches an LLM.
 
-> **Status:** 🚧 Sprint 1 done ([retro](docs/retros/sprint-1.md)). Finished: ingestion of the
+> **Status:** 🚧 Sprints 1–2 done ([retro 1](docs/retros/sprint-1.md)). Finished: ingestion of the
 > public corpus (Acts, circulars, GST notifications) into a Pinecone hybrid index (BGE + SPLADE,
 > RRF section boost), a Gemini → Groq LLM factory, and `POST /ask`, which answers with validated
 > `[S#]` citations or "not found". Sprint 2, days 7–8: the LangGraph router (qa / calc / refuse)
@@ -18,8 +18,10 @@ names, phone numbers) **before** any text reaches an LLM.
 > only extracts the inputs). Days 9–10: a 100-question golden set checked against the source text,
 > deterministic evaluators plus an LLM judge, and an eval runner. Day 11: Phoenix tracing
 > (one trace per request, `trace_id` + `X-Request-Id` in responses), LangSmith datasets and
-> experiments, and an eval gate that fails on floors or regressions. Next: the first eval
-> baseline and the retrieval experiments
+> experiments, and an eval gate that fails on floors or regressions. Day 12: a retrieval
+> experiment runner (E1–E4) on an offline hybrid index; the runs themselves and the first eval
+> baseline are still to do ([eval results](#eval-results)). Sprint 2 is done
+> ([retro](docs/retros/sprint-2.md)); next is Sprint 3, PII masking and auth
 > ([progress](docs/04-build-guide.md#week-2--router-calculator-golden-set-langsmith-phoenix)).
 
 ## Why it's interesting
@@ -92,7 +94,45 @@ Details: [docs/02-project-structure.md](docs/02-project-structure.md).
 
 ## Eval results
 
-_Coming in week 2._
+> **No live numbers yet.** The eval pipeline is complete, but the full run (and with it
+> `eval/baseline.json`) needs the Pinecone, Gemini/Groq and LangSmith keys. The offline retrieval
+> experiments need no keys; their first run was stopped by low memory and is still to do. Every
+> cell below is filled from a recorded run, never estimated.
+
+**How it's measured** ([details](docs/06-evaluation.md)): a 100-question golden set, each
+answer checked against the source text (Act sections, old→new Act mappings, CBDT circulars, GST
+notifications, calculations, multi-hop and out-of-scope questions). Deterministic evaluators score
+retrieval and citations, and an LLM judge from a different provider scores answer correctness.
+CI fails a PR that drops below a floor or regresses against the baseline.
+
+| metric | floor | current |
+|---|---:|---:|
+| hit@5 | 0.85 | pending |
+| citation precision | 0.85 | pending |
+| citation validity | 0.98 | pending |
+| must-include rate | 0.75 | pending |
+| answer correctness (judge) | 0.70 | pending |
+| refusal accuracy | 0.85 | pending |
+| calculator exact match | 1.00 | pending |
+
+### Retrieval experiments
+
+Each experiment changes one setting. `uv run python -m eval.experiments E1 E1b` runs them
+offline on a local index that scores exactly like the Pinecone one (BGE + SPLADE, `alpha`-weighted,
+RRF section boost); `--backend pinecone --full --langsmith` reruns them live as LangSmith
+experiments.
+
+| id | question | values | result | write-up |
+|----|----------|--------|--------|----------|
+| E1 | dense vs sparse weight (`HYBRID_ALPHA`) | 1.0 / 0.7 / 0.5 / 0.3 / 0.0 | pending | [E1](docs/experiments/E1-alpha.md) |
+| E1b | section-boost query on/off | on / off × each alpha | pending | [E1](docs/experiments/E1-alpha.md) |
+| E2 | chunk size | 256 / 512 / 1024 | pending | [E2–E4](docs/experiments/E2-E4.md) |
+| E3 | contextual chunk header | on / off | pending | [E2–E4](docs/experiments/E2-E4.md) |
+| E4 | chunks sent to the LLM (`k`) | 4 / 8 / 12 | pending | [E2–E4](docs/experiments/E2-E4.md) |
+
+Current defaults: `alpha = 0.5`, chunk 512 / overlap 64, header on, section boost on, `k = 8`.
+They change only when an experiment says so. A Phoenix trace screenshot comes with the first
+live run.
 
 ## Data handling
 

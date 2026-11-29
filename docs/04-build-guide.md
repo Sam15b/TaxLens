@@ -365,6 +365,13 @@ are clean.
 > `X-Request-Id` in responses), the LangSmith dataset upload and `--langsmith` experiments, and
 > the threshold gate (`eval/check_thresholds.py`). Still to do with the API keys: the first live
 > trace and screenshot, the dataset upload, and the experiments themselves (day 12).
+>
+> **Progress (2026-11-29):** Sprint 2 is done (days 7–12); see the [retro](retros/sprint-2.md).
+> Day 12 made chunk size, overlap, the contextual header and the section boost settings, added
+> `HybridMemoryStore` (an exact offline copy of the Pinecone hybrid score and RRF boost) and the
+> E1–E4 runner, and published the experiment write-ups and the README results table. No results
+> are recorded yet: the first offline run was stopped by low memory, and the live runs need the
+> keys. So the defaults are unchanged and `eval/baseline.json` is still to record.
 
 - [x] Full LangGraph: `input_guard` (stub), `route`, `calc`, retry loop on bad citations
 - [x] `tools/tax_calculator.py` + YAML rules + 25+ unit tests
@@ -375,7 +382,11 @@ are clean.
       offline `--local-index --retrieval-only` run needs a few minutes of free memory
 - [x] LangSmith tooling: `scripts/upload_golden_to_langsmith.py` (idempotent, versioned datasets)
       and `run_eval --langsmith --experiment <name>` with run metadata
-- [ ] LangSmith experiments: chunk size, k, hybrid vs vector-only, query prefix (day 12)
+- [x] Experiment tooling (day 12): `eval/experiments.py` runs E1–E4 (alpha ± section boost, chunk
+      size, contextual header, k) offline on `HybridMemoryStore` or live as LangSmith experiments;
+      write-ups in [docs/experiments/](experiments/E1-alpha.md)
+- [ ] Experiment results and the defaults they pick (needs one completed run; the query-prefix
+      experiment, E5, is not built)
 - [x] `observability/tracing.py`: Phoenix with LangChain + LlamaIndex instrumentation; `/ask`
       returns `trace_id`, every response has `X-Request-Id`
 - [x] `eval/check_thresholds.py`: floors + regression vs baseline, `eval/summary.md`, exit 1 on failure

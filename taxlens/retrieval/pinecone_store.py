@@ -11,7 +11,6 @@ See docs/01-architecture.md § 1.3 B.
 """
 
 from collections.abc import Sequence
-from functools import cached_property
 from itertools import batched
 from typing import Any
 
@@ -23,7 +22,6 @@ from taxlens.retrieval.query_parser import section_refs_in
 from taxlens.storage.models import PUBLIC_WORKSPACE_ID
 
 UPSERT_BATCH = 100  # records per request: stays under Pinecone's 2 MB request limit
-SPARSE_BATCH = 16
 BOOST_TOP_K = 10
 
 Sparse = dict[str, list[Any]]  # {"indices": [...], "values": [...]}
@@ -56,10 +54,11 @@ def _hit(match: Any, score: float) -> SearchHit:
 
 
 class PineconeStore:
-    def __init__(self, index: Any, *, alpha: float = 0.5) -> None:
+    def __init__(self, index: Any, *, alpha: float = 0.5, section_boost: bool = True) -> None:
         """``index`` is a Pinecone data-plane client (``Pinecone(...).Index(name)``)."""
         self.index = index
         self.alpha = alpha
+        self.section_boost = section_boost
 
     @classmethod
     def from_settings(cls) -> "PineconeStore":
@@ -68,20 +67,17 @@ class PineconeStore:
         if settings.pinecone_api_key is None:
             raise RuntimeError("PINECONE_API_KEY is not set (add it to .env)")
         pc = Pinecone(api_key=settings.pinecone_api_key.get_secret_value())
-        return cls(pc.Index(settings.pinecone_index), alpha=settings.hybrid_alpha)
-
-    @cached_property
-    def _splade(self) -> Any:
-        from fastembed import SparseTextEmbedding
-
-        return SparseTextEmbedding(settings.sparse_model, cache_dir=settings.fastembed_cache_path)
+        return cls(
+            pc.Index(settings.pinecone_index),
+            alpha=settings.hybrid_alpha,
+            section_boost=settings.section_boost,
+        )
 
     def sparse(self, texts: Sequence[str]) -> list[Sparse]:
         """SPLADE vectors, computed locally (no API quota)."""
-        return [
-            {"indices": e.indices.tolist(), "values": e.values.tolist()}
-            for e in self._splade.embed(list(texts), batch_size=SPARSE_BATCH)
-        ]
+        from taxlens.llm.embeddings import embed_sparse
+
+        return embed_sparse(texts)
 
     # ── writes ──────────────────────────────────────────────────────────────
 
@@ -138,7 +134,7 @@ class PineconeStore:
         main = self._query(namespaces, dense, sparse, flt, top_k=max(3 * k, 20))
         rankings = [[m.id for m in main]]
         pool = {m.id: m for m in main}
-        refs = section_refs_in(query_text)
+        refs = section_refs_in(query_text) if self.section_boost else []
         if refs and not (filters and filters.sections):
             boosted = self._query(
                 namespaces, dense, sparse, {**flt, "section": {"$in": refs}}, top_k=BOOST_TOP_K

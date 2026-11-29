@@ -144,7 +144,12 @@ def retrieval_target(item: GoldenItem) -> dict[str, Any]:
 
 
 def _corpus_key(raw: Path) -> str:
-    h = hashlib.sha256(settings.embedding_model.encode())
+    """Changes when a PDF, a model or a chunking setting changes (each needs a re-embed)."""
+    chunking = (
+        f"{settings.embedding_model}|{settings.sparse_model}|{settings.chunk_size}|"
+        f"{settings.chunk_overlap}|{settings.contextual_header}"
+    )
+    h = hashlib.sha256(chunking.encode())
     for pdf in sorted(raw.glob("*.pdf")):
         h.update(pdf.name.encode() + hashlib.sha256(pdf.read_bytes()).digest())
     return h.hexdigest()
@@ -164,21 +169,26 @@ def build_local_index(raw: Path, cache: Path = LOCAL_INDEX) -> Any:
             store.upsert([_record(c) for c in saved["chunks"]])
             print(f"local index: {len(saved['chunks'])} chunks from {cache}", file=sys.stderr)
             return store
-    from scripts.seed_index import seed
-    from taxlens.storage.sqlite_repo import SqliteRepository
-
     cache.parent.mkdir(parents=True, exist_ok=True)
-    db = cache.with_suffix(".db")
-    db.unlink(missing_ok=True)
-    repo = SqliteRepository(db, migrate=True)
-    try:
-        seed(repo, store, raw)
-    finally:
-        repo.dispose()
-        db.unlink(missing_ok=True)
+    seed_throwaway(store, raw, cache.with_suffix(".db"))
     chunks = [asdict(c) for ws in store.by_workspace.values() for c in ws.values()]
     cache.write_text(json.dumps({"key": key, "chunks": chunks}, default=str), encoding="utf-8")
     return store
+
+
+def seed_throwaway(store: Any, raw: Path, db: Path) -> dict[str, int]:
+    """Run every listed PDF in ``raw`` through the ingestion pipeline into ``store``, tracking the
+    documents in a throwaway SQLite file (so the app's own database is never touched)."""
+    from scripts.seed_index import seed
+    from taxlens.storage.sqlite_repo import SqliteRepository
+
+    db.unlink(missing_ok=True)
+    repo = SqliteRepository(db, migrate=True)
+    try:
+        return seed(repo, store, raw)
+    finally:
+        repo.dispose()
+        db.unlink(missing_ok=True)
 
 
 def _record(d: dict[str, Any]) -> Any:

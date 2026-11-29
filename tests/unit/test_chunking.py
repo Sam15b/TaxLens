@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
+from taxlens.config import settings
 from taxlens.ingestion.chunking import (
-    CHUNK_SIZE,
     Section,
     chunk_document,
     chunk_pages,
@@ -150,7 +150,7 @@ def test_long_sections_split_into_overlapping_chunks_within_budget() -> None:
     assert len(chunks) > 3
     assert [m["chunk_no"] for _, m in chunks] == list(range(len(chunks)))
     tokenizer = splitter()._tokenizer
-    assert all(len(tokenizer(c)) <= CHUNK_SIZE for c, _ in chunks)
+    assert all(len(tokenizer(c)) <= settings.chunk_size for c, _ in chunks)
     offsets = [m["offset"] for _, m in chunks]
     assert offsets == sorted(offsets)
     bodies = [c.partition("\n\n")[2] for c, _ in chunks]
@@ -170,6 +170,26 @@ def test_every_fixture_produces_chunks(name: str, meta: dict[str, str]) -> None:
     chunks = chunk_document(text, meta)
     assert len(chunks) > 0
     assert all(c.startswith(contextual_header(m)) for c, m in chunks)
+
+
+@pytest.mark.parametrize("size", [256, 1024])
+def test_chunk_size_comes_from_settings(monkeypatch: pytest.MonkeyPatch, size: int) -> None:
+    monkeypatch.setattr(settings, "chunk_size", size)
+    monkeypatch.setattr(settings, "chunk_overlap", size // 8)
+    sentences = " ".join(
+        f"Clause {i} allows a deduction of the prescribed amount." for i in range(400)
+    )
+    chunks = chunk_document(f"§ 80C. Deduction in respect of premia.\n{sentences}\n", ACT_META)
+    tokenizer = splitter()._tokenizer
+    lengths = [len(tokenizer(c)) for c, _ in chunks]
+    assert max(lengths) <= size and max(lengths) > size // 2
+
+
+def test_contextual_header_can_be_turned_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "contextual_header", False)
+    chunks = chunk_document("§ 80C. Deduction in respect of premia.\n" + "Text. " * 50, ACT_META)
+    assert chunks and all(c.startswith("80C. Deduction") for c, _ in chunks)
+    assert chunks[0][1]["section"] == "80C"
 
 
 def test_empty_text_has_no_chunks() -> None:

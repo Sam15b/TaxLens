@@ -19,19 +19,23 @@ from typing import Any, NamedTuple
 
 from llama_index.core.node_parser import SentenceSplitter
 
+from taxlens.config import settings
 from taxlens.ingestion.loaders import SECTION_MARK
 from taxlens.ingestion.metadata import MARKED_HEADING_RE, find_section_headings
 
 MIN_SECTION_CHARS = 100  # shorter "sections" are table-of-contents entries or repeated headings
-CHUNK_SIZE = 512  # tokens, including the contextual header
-CHUNK_OVERLAP = 64
 
 Chunk = tuple[str, dict[str, Any]]  # (text with header, metadata)
 
 
-@cache
 def splitter() -> SentenceSplitter:
-    return SentenceSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
+    """The splitter for ``CHUNK_SIZE`` / ``CHUNK_OVERLAP`` (settings; experiment E2 varies them)."""
+    return _splitter(settings.chunk_size, settings.chunk_overlap)
+
+
+@cache
+def _splitter(chunk_size: int, chunk_overlap: int) -> SentenceSplitter:
+    return SentenceSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
 
 
 class Section(NamedTuple):
@@ -114,7 +118,8 @@ def _split(body: str, header: str) -> list[tuple[int, str]]:
     """(offset in body, text) per chunk. Chunks leave room for the header in the token budget."""
     out: list[tuple[int, str]] = []
     cursor = 0
-    for piece in splitter().split_text_metadata_aware(body, metadata_str=f"{header}\n\n"):
+    prefix = f"{header}\n\n" if header else ""
+    for piece in splitter().split_text_metadata_aware(body, metadata_str=prefix):
         found = body.find(piece, cursor)
         offset = found if found >= 0 else cursor
         out.append((offset, piece))
@@ -127,7 +132,8 @@ def chunk_document(text: str, base_meta: dict[str, Any]) -> list[Chunk]:
     two sections; other documents are split as one piece.
 
     Metadata is ``base_meta`` plus ``section``, ``heading``, ``chunk_no`` and ``offset`` (of
-    the chunk body in ``text``).
+    the chunk body in ``text``). With ``CONTEXTUAL_HEADER=false`` (experiment E3) chunks are the
+    bare body text.
     """
     if base_meta.get("doc_type") == "act":
         sections = split_act_into_sections(text)
@@ -136,10 +142,10 @@ def chunk_document(text: str, base_meta: dict[str, Any]) -> list[Chunk]:
     chunks: list[Chunk] = []
     for section in sections:
         meta = {**base_meta, "section": section.section_no, "heading": section.heading}
-        header = contextual_header(meta)
+        header = contextual_header(meta) if settings.contextual_header else ""
         for offset, piece in _split(section.body, header):
             chunk_meta = {**meta, "chunk_no": len(chunks), "offset": section.start + offset}
-            chunks.append((f"{header}\n\n{piece}", chunk_meta))
+            chunks.append((f"{header}\n\n{piece}" if header else piece, chunk_meta))
     return chunks
 
 
