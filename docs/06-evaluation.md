@@ -156,6 +156,11 @@ and `create_examples`.
 
 Put these in a results table in the README. Interviewers like seeing the reasoning behind each choice.
 
+E1–E4 are built (day 12): `uv run python -m eval.experiments E1 E1b` runs them offline on a
+`HybridMemoryStore` (the same BGE + SPLADE score and RRF boost as Pinecone, exact search, no keys),
+and `--backend pinecone --full --langsmith` runs them live, one LangSmith experiment per variant.
+Write-ups: [E1](experiments/E1-alpha.md), [E2–E4](experiments/E2-E4.md).
+
 | Experiment | Variable | Expectation |
 |------------|----------|-------------|
 | E1 | Pinecone `HYBRID_ALPHA` sweep: 1.0 (dense only), 0.7, 0.5, 0.3, 0.0 (sparse only) | Mid values win; sparse-heavy helps section/circular questions |
