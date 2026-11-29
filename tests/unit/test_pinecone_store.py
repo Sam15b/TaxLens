@@ -191,6 +191,17 @@ def test_section_boost_query_is_fused_with_rrf(store: ps.PineconeStore) -> None:
     assert boost["filter"]["section"] == {"$in": ["194J"]} and boost["top_k"] == ps.BOOST_TOP_K
 
 
+def test_section_boost_can_be_turned_off(store: ps.PineconeStore) -> None:
+    store.section_boost = False
+    idx = fake(store)
+    idx.results[("public", False)] = [("x#00000", 0.9)]
+    idx.results[("public", True)] = [("s#00000", 0.2)]
+    hits = store.hybrid_search(
+        query_text="TDS under section 194J", query_vector=[1.0], workspace_ids=["public"], k=3
+    )
+    assert [h.chunk_id for h in hits] == ["x#00000"] and len(idx.queries) == 1
+
+
 def test_no_workspaces_means_no_query(store: ps.PineconeStore) -> None:
     assert store.hybrid_search(query_text="q", query_vector=[1.0], workspace_ids=[]) == []
     assert fake(store).queries == []
