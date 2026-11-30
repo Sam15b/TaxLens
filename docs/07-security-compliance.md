@@ -18,77 +18,43 @@
 
 ### What is detected
 
+Everything is in `taxlens/security/recognizers.py`. Presidio 2.2 ships Indian recognizers but leaves
+them disabled, so the list is explicit and Presidio's other defaults are not loaded.
+
 | Entity | How |
 |--------|-----|
-| `IN_PAN` | Presidio's built-in Indian PAN recognizer (enable it) or regex `[A-Z]{5}[0-9]{4}[A-Z]` with a context boost |
-| `IN_AADHAAR` | Presidio's built-in recognizer (12 digits + Verhoeff checksum, so random 12-digit numbers are rejected) |
-| `IN_GSTIN` | Custom: `\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]` (the embedded PAN can also be checked) |
+| `IN_PAN` | Presidio's recognizer with our patterns: the PAN shape anywhere, and after the label "PAN" also spaced (`AAAPZ 1234 C`) or OCR-damaged values |
+| `IN_AADHAAR` | Presidio's recognizer (12 digits + Verhoeff checksum, so random 12-digit numbers are rejected), plus any 12-digit number labelled as Aadhaar: there a bad checksum is a typo, not a different number |
+| `IN_GSTIN` | Custom. Presidio's rejects state codes above 37 (38 = Ladakh) |
 | `IN_IFSC` | Custom: `[A-Z]{4}0[A-Z0-9]{6}` |
-| `BANK_ACCOUNT` | Custom: 9–18 digits **with** context words ("A/c", "account no") |
-| `PHONE_NUMBER` | Presidio + an Indian `+91` / 10-digit pattern |
-| `EMAIL_ADDRESS`, `PERSON`, `LOCATION` | Presidio (spaCy NER) |
-| Your SIH Redact rules | Port each one as a `PatternRecognizer` in `security/recognizers.py` |
+| `BANK_ACCOUNT` | Custom: 9–18 digits after "A/c", "account no", or near a bank word |
+| `PHONE_NUMBER` | Custom +91 / 10-digit mobile and international patterns (not after ₹ or Rs), plus `phonenumbers` next to a phone word |
+| `EMAIL_ADDRESS` | Custom. Presidio's downloads the public suffix list and skips internal domains |
+| `PERSON` | spaCy NER, plus names after a title ("Smt."), a label ("Name of the employee:"), a relation ("S/o") or before a PAN. Tax words that NER takes for names ("Gross Salary") are dropped |
+| Your SIH Redact rules | **Not ported yet:** the project's source is needed. Add each rule as a `PatternRecognizer` to `custom_recognizers()` and its tests to `tests/unit/test_recognizers_redact.py` |
 
-Check which Indian recognizers your Presidio version ships and enables by default, and add any
-that are missing to the registry explicitly.
+`LOCATION` is not masked: places ("New Delhi") are part of circulars and notifications.
 
 ### Masker
 
-```python
-# taxlens/security/pii.py
-from dataclasses import dataclass, field
-from presidio_analyzer import AnalyzerEngine, RecognizerRegistry
-from presidio_analyzer.nlp_engine import NlpEngineProvider
-from taxlens.security.recognizers import custom_recognizers
+`taxlens/security/pii.py`: `get_masker()` loads spaCy once; `mask(text, mode=...)` returns a
+`MaskResult(text, mapping, entities)` and `unmask(text, mapping)` reverses it.
 
-ENTITIES = ["IN_PAN", "IN_AADHAAR", "IN_GSTIN", "IN_IFSC", "BANK_ACCOUNT",
-            "PHONE_NUMBER", "EMAIL_ADDRESS", "PERSON"]
+- **Placeholders** are numbered left to right per type, and the same value always gets the same
+  one. A placeholder that is already in the text is never reused or masked again.
+- **Overlaps:** the higher score wins, and the part of the loser that sticks out is still masked.
+- **Repeats:** a name or account number found next to its label is masked wherever else it appears.
+- **Modes:** `placeholder` (reversible), `mask` (`AAAPZ****C`) and `remove`. Only `placeholder`
+  fills the mapping, and the mapping is left out of `repr()`.
+- **Long text** is analysed in overlapping 10,000-character windows: spaCy needs about 1 GB per
+  100k characters. 100k characters take about 6 seconds.
+- **Logging:** at `DEBUG`, Presidio logs the words around each match, so its logger is pinned to
+  `WARNING`.
 
-@dataclass
-class MaskResult:
-    text: str
-    mapping: dict[str, str] = field(default_factory=dict)   # placeholder -> original
-    entities: list[dict] = field(default_factory=list)
-
-class PIIMasker:
-    def __init__(self) -> None:
-        nlp = NlpEngineProvider(nlp_configuration={
-            "nlp_engine_name": "spacy",
-            "models": [{"lang_code": "en", "model_name": "en_core_web_sm"}],
-        }).create_engine()
-        registry = RecognizerRegistry()
-        registry.load_predefined_recognizers(nlp_engine=nlp)
-        for r in custom_recognizers():
-            registry.add_recognizer(r)
-        self.analyzer = AnalyzerEngine(nlp_engine=nlp, registry=registry)
-
-    def mask(self, text: str, score_threshold: float = 0.5) -> MaskResult:
-        results = self.analyzer.analyze(text=text, language="en", entities=ENTITIES,
-                                        score_threshold=score_threshold)
-        results = _drop_overlaps(results)                  # keep the higher-score span
-        mapping, reverse, counters = {}, {}, {}
-        out = text
-        for r in sorted(results, key=lambda r: r.start, reverse=True):   # replace right-to-left
-            original = text[r.start:r.end]
-            if original not in reverse:                    # same value -> same placeholder
-                counters[r.entity_type] = counters.get(r.entity_type, 0) + 1
-                ph = f"<{r.entity_type}_{counters[r.entity_type]}>"
-                reverse[original], mapping[ph] = ph, original
-            out = out[:r.start] + reverse[original] + out[r.end:]
-        entities = [{"type": r.entity_type, "start": r.start, "end": r.end, "score": r.score}
-                    for r in results]
-        return MaskResult(out, mapping, entities)
-
-    @staticmethod
-    def unmask(text: str, mapping: dict[str, str]) -> str:
-        for ph, original in mapping.items():
-            text = text.replace(ph, original)
-        return text
-```
-
-Placeholder numbering above runs right to left, so `<PERSON_1>` may be the *last* person in the
-text. If you want left-to-right numbering, assign placeholders in a first pass sorted by `start`
-ascending, then replace in a second pass. Add a test either way.
+**Known limits.** Names are the weak point of pattern + small-model masking: an all-lowercase name
+without a label ("my name is ravi kumar") is missed, and NER finds names in places such as
+"Shastri Bhawan" or drug names (one more reason public documents are not masked). The tests assert
+zero false positives on the real snippets and on all 100 golden questions and answers.
 
 ### Rules
 

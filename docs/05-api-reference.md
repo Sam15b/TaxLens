@@ -22,7 +22,7 @@ FastAPI generates the OpenAPI spec automatically. In a running app it is at `/do
 | 403 | Missing scope, or not a member of the workspace |
 | 413 | Upload larger than `MAX_UPLOAD_MB` |
 | 415 | Not a PDF (checked by magic bytes, not just the extension) |
-| 422 | Pydantic validation error |
+| 422 | Pydantic validation error (`validation_error`). The rejected input is never repeated, since it may hold PII |
 | 429 | Rate limit (optional, via `slowapi`) |
 | 503 | LLM provider and fallback both unavailable |
 
@@ -170,7 +170,7 @@ the audit log.
 Masks text without any LLM call. It is useful on its own and makes PII handling easy to demo.
 
 ```json
-{ "text": "Mr Ravi Kumar, PAN ABCPK1234F, Aadhaar 2345 6789 0123, ph +91 98xxxxxx10", "mode": "placeholder" }
+{ "text": "Mr Ravi Kumar, PAN ABCPK1234F, Aadhaar 2345 6789 0123, ph +91 99999 00000", "mode": "placeholder" }
 ```
 
 `mode`: `placeholder` (`<IN_PAN_1>`), `mask` (`ABCPK****F`), or `remove`.
@@ -186,7 +186,8 @@ Masks text without any LLM call. It is useful on its own and makes PII handling 
 ```
 
 The response **never** contains the original values. The service doesn't store the request text,
-and the audit log keeps only a hash of it.
+and the audit log keeps only a hash of it. `start` / `end` are positions in the request text. Until day
+15 the endpoint needs no token.
 
 ## 5.7 Health
 
