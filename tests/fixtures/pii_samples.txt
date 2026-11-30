@@ -1,0 +1,25 @@
+# Synthetic documents for the PII tests (tests/unit/test_pii.py). No value here is real.
+# Samples start with "=== name". {AADHAAR} is replaced with a generated number (valid checksum).
+=== form16
+FORM NO. 16 - PART A
+Certificate under section 203 of the Income-tax Act, 1961 for tax deducted at source on salary
+Name and address of the Employer: Example Textiles Pvt Ltd, Pune
+Name of the Employee: Smt. Lakshmi Narayanan
+PAN of the Employee: AAAPN1234C
+Employee Aadhaar No.: {AADHAAR}
+Salary credited to A/c No. 001122334455, IFSC SBIN0009999
+Contact: lakshmi.n@example.com / +91 99999 00000
+Gross Salary u/s 17(1): Rs. 14,00,000. Standard deduction u/s 16(ia): ₹75,000.
+Deduction under Chapter VI-A: 80CCD(1B) ₹50,000. TDS deposited on 07/05/2025, challan 00123.
+I, Mahesh Kulkarni, son of Suresh Kulkarni, certify that the sum of ₹1,50,000 was deducted.
+=== table
+| Sl. | Name of the deductee | PAN | Section | Amount paid (Rs) | Date |
+| 1 | Name: Priya Deshmukh | AAAPD1111A | 194J | 1,20,000 | 30.06.2025 |
+| 2 | Name: Arjun Menon | AAAPM2222B | 194C | 45,500 | 31/07/2025 |
+Supplier GSTIN | 29AAAPZ1234C1Z5 | Invoice INV/2025-26/0042 | Taxable value 3,00,000
+=== ocr
+PERMANENT ACCOUNT NUMBER : AAAPZI234C
+RAVI KUMAR SHARMA
+PAN AAAPS 4321 K
+AADHAAR N0. 2999 0000 1110   Mob: 99999-00001
+A/C NO : 0011 2233 4466
