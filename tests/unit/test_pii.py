@@ -1,6 +1,9 @@
 """PIIMasker end to end (Presidio + spaCy), on synthetic data only."""
 
+import json
+
 import pytest
+import yaml
 
 from taxlens.security.pii import (
     WINDOW_CHARS,
@@ -219,3 +222,45 @@ def test_mask_and_remove_modes_keep_no_mapping(masker: PIIMasker) -> None:
     assert (masked.text, masked.mapping) == ("PAN AAAPZ****C, done", {})
     assert (removed.text, removed.mapping) == ("PAN , done", {})
     assert len(masked.entities) == len(removed.entities) == 1
+
+
+# ── false positives: tax text must come through unchanged ────────────────────
+SNIPPETS = yaml.safe_load((FIXTURES / "snippets.yaml").read_text(encoding="utf-8"))
+GOLDEN = [
+    json.loads(line)
+    for line in (FIXTURES.parents[1] / "eval" / "golden_set.jsonl")
+    .read_text(encoding="utf-8")
+    .splitlines()
+]
+
+
+@pytest.mark.parametrize("text", [s["text"] for s in SNIPPETS])
+def test_real_snippets_are_not_masked(masker: PIIMasker, text: str) -> None:
+    assert masker.mask(text).text == text
+
+
+def test_golden_questions_and_answers_are_not_masked(masker: PIIMasker) -> None:
+    texts = [t for g in GOLDEN for t in (g["question"], g["expected_answer"]) if t]
+    assert len(texts) >= 150
+    assert [t for t in texts if masker.mask(t).text != t] == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "TDS under section 194J at 10%, 80CCD(1B) up to ₹50,000, 10(13A) and 206C(7)",
+        "₹1,50,000 and Rs. 12,75,000 and Rs 1500000 and INR 250000.00",
+        "a turnover of ₹9876543210 and Rs. 9876543210",
+        "CBDT Circular No. 3/2025 dated 20.02.2025, F. No. 275/192/2024-IT(B)",
+        "Notification No. 12/2017-Central Tax (Rate), G.S.R. 691(E), S.O. 1234(E)",
+        "the 28th June, 2017; 07/05/2025; 2025-04-01; August 21, 2025/Shravana 30, 1947 (Saka)",
+        "Assessment Year 2026-27, FY 2025-26, tax year 2025-26",
+        "Form 16, Form 26AS, Form 10BA, ITR-1, Form No. 12BB, Rule 31AA, Schedule XV",
+        "HSN 9983, SAC 998231, Sl. No. 6(iii), BSR code 0510308, challan 00123, GST @ 18%",
+        "Gross Salary, Net Tax Payable, Total Income, Professional Tax, Hindu Undivided Family",
+        "Quote PAN, Aadhaar and GSTIN; the account number and IFSC of the bank are mandatory",
+        "Name | PAN | Designation | Section | Amount",
+    ],
+)
+def test_tax_text_is_not_masked(masker: PIIMasker, text: str) -> None:
+    assert masker.mask(text).text == text
