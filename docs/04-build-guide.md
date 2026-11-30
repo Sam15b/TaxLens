@@ -605,8 +605,14 @@ shows a full `/ask` trace with token counts.
 
 ### Tasks
 
-- [ ] `security/pii.py` + `recognizers.py` (port your Redact rules) + tests on synthetic data
-- [ ] `POST /redact`
+> **Progress (2026-11-30):** Sprint 3 day 13 is done: the Indian PII recognizers, `PIIMasker`
+> (consistent placeholders, exact round trip, `mask` / `remove` modes) and `POST /redact`.
+> Zero false positives on the real snippets and the 100 golden questions and answers. Still to do:
+> port the SIH Redact rules, which needs that project's source code.
+
+- [x] `security/pii.py` + `recognizers.py` + tests on synthetic data
+- [ ] Port the SIH Redact rules into `recognizers.py` with their original tests
+- [x] `POST /redact` (auth scope on day 15, audit on day 16)
 - [ ] `input_guard` / `output_guard` doing real masking and unmasking
 - [ ] Users / workspaces / memberships in the repository + `/auth/token` + JWT + scopes
 - [ ] Workspace isolation: Pinecone namespaces + repository scoping + cross-tenant contract tests

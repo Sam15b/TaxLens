@@ -21,8 +21,10 @@ names, phone numbers) **before** any text reaches an LLM.
 > experiments, and an eval gate that fails on floors or regressions. Day 12: a retrieval
 > experiment runner (E1–E4) on an offline hybrid index; the runs themselves and the first eval
 > baseline are still to do ([eval results](#eval-results)). Sprint 2 is done
-> ([retro](docs/retros/sprint-2.md)); next is Sprint 3, PII masking and auth
-> ([progress](docs/04-build-guide.md#week-2--router-calculator-golden-set-langsmith-phoenix)).
+> ([retro](docs/retros/sprint-2.md)). Sprint 3, day 13: PII masking for Indian documents (PAN,
+> Aadhaar, GSTIN, IFSC, bank account, phone, email, names) and `POST /redact`; next are the
+> guards that mask every question before the LLM sees it, then auth
+> ([progress](docs/04-build-guide.md#week-3--security-review-redact-docker)).
 
 ## Why it's interesting
 
