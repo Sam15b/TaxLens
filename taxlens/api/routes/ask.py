@@ -51,7 +51,10 @@ def to_response(result: dict[str, Any], trace_id: str | None = None) -> AskRespo
 @router.post(
     "/ask",
     response_model=AskResponse,
-    responses={503: {"model": ErrorResponse, "description": "No LLM provider available"}},
+    responses={
+        422: {"model": ErrorResponse, "description": "Validation error"},
+        503: {"model": ErrorResponse, "description": "No LLM provider available"},
+    },
 )
 def ask(req: AskRequest) -> AskResponse:
     with request_span(

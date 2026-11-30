@@ -73,6 +73,25 @@ class AskResponse(BaseModel):
     calculation: TaxResultOut | None = None  # route "calc" only
 
 
+class RedactRequest(BaseModel):
+    text: str = Field(max_length=100_000)
+    mode: Literal["placeholder", "mask", "remove"] = "placeholder"
+
+
+class EntityOut(BaseModel):
+    """Where a value was found in the request text. Never the value itself."""
+
+    type: str
+    start: int
+    end: int
+    score: float
+
+
+class RedactResponse(BaseModel):
+    redacted_text: str
+    entities: list[EntityOut]
+
+
 class ErrorBody(BaseModel):
     code: str
     message: str

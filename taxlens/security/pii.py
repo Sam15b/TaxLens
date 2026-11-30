@@ -7,6 +7,7 @@ same value always gets the same placeholder, so the text stays readable to an LL
 The mapping holds the originals: never log it, persist it or put it in a traced state.
 """
 
+import logging
 import re
 from collections import Counter
 from collections.abc import Iterator
@@ -19,6 +20,9 @@ from presidio_analyzer.nlp_engine import NerModelConfiguration, SpacyNlpEngine
 from presidio_analyzer.predefined_recognizers import SpacyRecognizer
 
 from taxlens.security.recognizers import SAKA_DATE, TAX_TERMS, custom_recognizers
+
+# At DEBUG, Presidio logs the words around each match: the PII itself.
+logging.getLogger("presidio-analyzer").setLevel(logging.WARNING)
 
 ENTITIES = [
     "IN_PAN",
