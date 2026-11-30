@@ -166,3 +166,41 @@ def test_email_is_found(value: str) -> None:
 @pytest.mark.parametrize("text", ["GST @ 18% on fees", "@handle", "rate@4", "name @ example.com"])
 def test_email_is_not_found(text: str) -> None:
     assert found(text, rec.email_recognizer()) == set()
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ("Mr Ravi Kumar, Mumbai", {"Ravi Kumar"}),
+        ("Smt. LAKSHMI NARAYANAN\nPune", {"LAKSHMI NARAYANAN"}),
+        ("Shri K. R. Narayanan is", {"K. R. Narayanan"}),
+        ("Name of the assessee: Arjun Menon", {"Arjun Menon"}),
+        ("| Employee | Priya Deshmukh |", {"Priya Deshmukh"}),
+        ("Father's name - Suresh Kulkarni", {"Suresh Kulkarni"}),
+        ("S/o P.V. Rao", {"P.V. Rao"}),
+        ("I, Priya Sharma, declare", {"Priya Sharma"}),
+        ("RAVI KUMAR\nPAN: AAAPZ1234C", {"RAVI KUMAR"}),
+        ("to Arjun Menon (PAN AAAPZ1234C)", {"Arjun Menon"}),
+    ],
+)
+def test_name_is_found(text: str, names: set[str]) -> None:
+    assert found(text, rec.name_recognizer()) == names
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the person responsible for paying",
+        "name of the deductee and amount",
+        "the employee shall furnish Form 12BB",
+        "I, therefore, hold",
+        "Permanent Account Number (PAN) of the payee",
+    ],
+)
+def test_name_is_not_found(text: str) -> None:
+    assert found(text, rec.name_recognizer()) == set()
+
+
+def test_no_tax_term_is_a_name_used_in_these_tests() -> None:
+    names = "ravi kumar lakshmi narayanan arjun menon priya deshmukh suresh kulkarni rao sharma"
+    assert not rec.TAX_TERMS & set(names.split())
