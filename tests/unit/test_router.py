@@ -32,7 +32,7 @@ def test_each_route_from_the_llm(
 ) -> None:
     llm = FakeStructured(RouteDecision(route=route, reason="because"))  # type: ignore[arg-type]
     monkeypatch.setattr(router, "get_router_llm", lambda: llm)
-    out = router.route(TaxLensState(mode="ask", question=question, masked_question=question))
+    out = router.route(TaxLensState(mode="ask", masked_question=question))
     assert out == {"route": route, "route_reason": "because"}
     assert question in llm.prompts[0] and "qa:" in llm.prompts[0]
 
@@ -40,7 +40,7 @@ def test_each_route_from_the_llm(
 def test_masked_question_is_what_the_llm_sees(monkeypatch: pytest.MonkeyPatch) -> None:
     llm = FakeStructured({"route": "qa", "reason": "dict output is validated"})
     monkeypatch.setattr(router, "get_router_llm", lambda: llm)
-    out = router.route(TaxLensState(question="PAN ABCDE1234F?", masked_question="PAN <IN_PAN_1>?"))
+    out = router.route(TaxLensState(masked_question="PAN <IN_PAN_1>?"))
     assert out["route"] == "qa" and "<IN_PAN_1>" in llm.prompts[0]
     assert "ABCDE1234F" not in llm.prompts[0]
 
@@ -50,5 +50,5 @@ def test_review_mode_and_prior_refusal_skip_the_llm(monkeypatch: pytest.MonkeyPa
         raise AssertionError("the router LLM must not be called")
 
     monkeypatch.setattr(router, "get_router_llm", no_llm)
-    assert router.route(TaxLensState(mode="review", question="")) == {"route": "review"}
-    assert router.route(TaxLensState(mode="ask", question="x", route="refuse")) == {}
+    assert router.route(TaxLensState(mode="review")) == {"route": "review"}
+    assert router.route(TaxLensState(mode="ask", masked_question="x", route="refuse")) == {}

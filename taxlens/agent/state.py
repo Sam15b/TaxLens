@@ -1,9 +1,10 @@
 """The LangGraph state every node reads and updates (docs/01-architecture.md § 1.5).
 
-``pii_map`` (placeholder → original value) is deliberately NOT in the state. LangGraph state is
-what checkpointers persist and what tracing exports, so anything in it can end up in Phoenix,
-LangSmith or a checkpoint store. The map moves to a request-scoped contextvar on day 14, so the
-original PII never leaves the process that is answering the request.
+The original question and the placeholder mapping are deliberately NOT in the state. LangGraph
+state is what checkpointers persist and what tracing exports, so anything in it, the initial
+input included, can end up in Phoenix, LangSmith or a checkpoint store. They live in a
+request-scoped contextvar instead (``taxlens.security.context``), so the original PII never
+leaves the process that is answering the request.
 """
 
 from typing import Any, Literal, TypedDict
@@ -29,8 +30,7 @@ class TaxLensState(TypedDict, total=False):
     user_id: str
     workspace_ids: list[str]  # client workspace + "public"
     mode: Literal["ask", "review"]  # set by the endpoint
-    question: str  # original (never sent to an LLM)
-    masked_question: str  # what nodes send to LLMs (real masking on day 14)
+    masked_question: str  # set by input_guard; the only form of the question nodes can see
     document_text: str  # review mode (already masked)
     filters: SearchFilters | None
     top_k: int

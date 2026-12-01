@@ -1,9 +1,8 @@
 """Input and output guards around every request.
 
-Day 7: pass-through. ``input_guard`` copies the question to ``masked_question``; Presidio
-masking and the injection detector replace that on days 14–15. ``output_guard`` turns validated
-source numbers into citations, answers refusals politely and attaches the disclaimer; unmasking
-for the requesting user joins it on day 14.
+``input_guard`` masks the question. It reads the original from the request's PII scope, not from
+the state, because the state is traced. ``output_guard`` turns validated source numbers into
+citations, answers refusals politely and attaches the disclaimer.
 """
 
 from typing import Any
@@ -11,10 +10,16 @@ from typing import Any
 from taxlens.agent.nodes.qa import citation_for
 from taxlens.agent.prompts import DISCLAIMER, REFUSAL
 from taxlens.agent.state import TaxLensState
+from taxlens.security.context import current_pii
+from taxlens.security.pii import get_masker
+from taxlens.security.text import strip_invisible
 
 
 def input_guard(state: TaxLensState) -> dict[str, Any]:
-    return {"masked_question": state.get("question", ""), "attempts": state.get("attempts", 0)}
+    pii = current_pii()
+    masked = get_masker().mask(strip_invisible(pii.question))
+    pii.mapping.update(masked.mapping)
+    return {"masked_question": masked.text, "attempts": state.get("attempts", 0)}
 
 
 def output_guard(state: TaxLensState) -> dict[str, Any]:

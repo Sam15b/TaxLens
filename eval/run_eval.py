@@ -110,16 +110,12 @@ def _hits(state: dict[str, Any]) -> list[dict[str, Any]]:
 def graph_target(item: GoldenItem) -> dict[str, Any]:
     from langchain_core.callbacks import get_usage_metadata_callback
 
-    from taxlens.agent.graph import get_graph
+    from taxlens.agent.graph import answer_question
 
-    state = {
-        "mode": "ask",
-        "question": item.question,
-        "workspace_ids": [PUBLIC_WORKSPACE_ID],
-        "attempts": 0,
-    }
     with get_usage_metadata_callback() as usage:
-        result = with_retry(lambda: get_graph().invoke(state))
+        result = with_retry(
+            lambda: answer_question(item.question, workspace_ids=[PUBLIC_WORKSPACE_ID])
+        )
     tokens = sum(u.get("total_tokens", 0) for u in usage.usage_metadata.values())
     return {
         "answer": result.get("answer", ""),
@@ -135,7 +131,9 @@ def retrieval_target(item: GoldenItem) -> dict[str, Any]:
     from taxlens.agent.nodes import qa
 
     result = with_retry(
-        lambda: qa.retrieve({"question": item.question, "workspace_ids": [PUBLIC_WORKSPACE_ID]})
+        lambda: qa.retrieve(
+            {"masked_question": item.question, "workspace_ids": [PUBLIC_WORKSPACE_ID]}
+        )
     )
     return {"answer": "", "route": "qa", "citations": [], "hits": _hits(result), "tokens": 0}
 

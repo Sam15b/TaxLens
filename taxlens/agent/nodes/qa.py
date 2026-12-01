@@ -55,13 +55,8 @@ def citation_for(ref: int, hit: SearchHit) -> Citation:
     )
 
 
-def _question(state: TaxLensState) -> str:
-    """What leaves this process: the masked question once the input guard has run."""
-    return state.get("masked_question") or state["question"]
-
-
 def retrieve(state: TaxLensState) -> dict[str, Any]:
-    question = _question(state)
+    question = state["masked_question"]
     hits = get_store().hybrid_search(
         query_text=question,
         query_vector=get_query_vector(question),
@@ -75,7 +70,7 @@ def retrieve(state: TaxLensState) -> dict[str, Any]:
 def generate(state: TaxLensState) -> dict[str, Any]:
     """One answer attempt. From the second attempt on, the prompt carries the retry hint."""
     attempts = state.get("attempts", 0) + 1
-    prompt = qa_user_message(_question(state), state["hits"], retry=attempts > 1)
+    prompt = qa_user_message(state["masked_question"], state["hits"], retry=attempts > 1)
     reply = get_llm().invoke([SystemMessage(QA_SYSTEM), HumanMessage(prompt)])
     return {"answer": message_text(reply).strip(), "attempts": attempts}
 

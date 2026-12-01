@@ -14,6 +14,8 @@ fails, the graph answers NOT_FOUND rather than an unsupported claim. Retrieval t
 nothing skips the LLM. A refusal never reaches the answer model.
 """
 
+from collections.abc import Sequence
+from dataclasses import replace
 from functools import lru_cache
 from typing import Any
 
@@ -21,6 +23,9 @@ from langgraph.graph import END, START, StateGraph
 
 from taxlens.agent.nodes import calc, guards, qa, review, router
 from taxlens.agent.state import TaxLensState
+from taxlens.retrieval.base import SearchFilters
+from taxlens.security.context import pii_scope
+from taxlens.security.pii import get_masker
 
 MAX_ATTEMPTS = 2
 
@@ -77,3 +82,26 @@ def build_graph() -> Any:
 @lru_cache
 def get_graph() -> Any:
     return build_graph()
+
+
+def answer_question(
+    question: str,
+    *,
+    workspace_ids: Sequence[str],
+    filters: SearchFilters | None = None,
+    top_k: int | None = None,
+) -> dict[str, Any]:
+    """Run the graph on one question. The way in for every caller: the question goes into the PII
+    scope and never into the graph's input, which is traced."""
+    if filters and filters.act:  # free text, and filters are part of the traced state
+        filters = replace(filters, act=get_masker().mask(filters.act).text)
+    state: TaxLensState = {
+        "mode": "ask",
+        "workspace_ids": list(workspace_ids),
+        "filters": filters,
+        "attempts": 0,
+    }
+    if top_k is not None:
+        state["top_k"] = top_k
+    with pii_scope(question):
+        return dict(get_graph().invoke(state))
