@@ -609,16 +609,22 @@ shows a full `/ask` trace with token counts.
 > (consistent placeholders, exact round trip, `mask` / `remove` modes) and `POST /redact`.
 > Zero false positives on the real snippets and the 100 golden questions and answers. Still to do:
 > port the SIH Redact rules, which needs that project's source code.
+>
+> **Progress (2026-12-01):** Sprint 3 day 14 is done: the guards mask every question and unmask the
+> answer through a request-scoped PII scope (nothing original is in the traced state), prompt
+> injections are refused and suspicious chunks quarantined, and a trace leak test runs in CI. Still
+> to do: the `refused_injection` audit event (day 16), masking `client_doc` text at ingest (with
+> uploads, day 17), and looking at a live Phoenix trace, which needs an LLM key.
 
 - [x] `security/pii.py` + `recognizers.py` + tests on synthetic data
 - [ ] Port the SIH Redact rules into `recognizers.py` with their original tests
 - [x] `POST /redact` (auth scope on day 15, audit on day 16)
-- [ ] `input_guard` / `output_guard` doing real masking and unmasking
+- [x] `input_guard` / `output_guard` doing real masking and unmasking + trace leak test
 - [ ] Users / workspaces / memberships in the repository + `/auth/token` + JWT + scopes
 - [ ] Workspace isolation: Pinecone namespaces + repository scoping + cross-tenant contract tests
 - [ ] `cosmos_repo.py` + `tests/integration/test_repository_contract.py` (SQLite + Cosmos emulator)
 - [ ] `audit_log` table + writer (dependency on every endpoint)
-- [ ] `security/injection.py` + flagging chunks at ingest + refusal in `input_guard`
+- [x] `security/injection.py` + flagging chunks at ingest + refusal in `input_guard`
 - [ ] `POST /ingest` (Blob + queue) and the worker in `--loop` mode
 - [ ] `POST /review`
 - [ ] Final Dockerfile + compose; `docker compose up` works from a clean clone

@@ -62,15 +62,23 @@ zero false positives on the real snippets and on all 100 golden questions and an
   `client_doc` documents (chunks are **stored masked**), and in `/redact`. Public government
   documents are not masked, since they contain no personal data and masking them could hide
   officials' names, which are fine to keep.
-- **The mapping never leaves the request.** It is held in graph state, isn't persisted, and isn't
-  traced. Mark it as excluded from tracing, or keep it outside the state in a request-scoped
-  `contextvar`. The second option is safer.
+- **The originals never enter the graph state.** The state is traced, its initial input and final
+  output included, so the question, the mapping and the unmasked answer live in a request-scoped
+  contextvar (`taxlens/security/context.py`) that is cleared when the request ends. Without a scope
+  `input_guard` raises: a request is never answered unmasked. The free-text `act` filter is in the
+  state, so it is masked too.
+- **Invisible characters** (zero-width, soft hyphen, bidi controls) are removed from the question
+  before masking: one inside a PAN would hide it from every pattern.
 - **Unmasking** happens in `output_guard`, only for `/ask` responses to the user who asked.
-  `/review` output stays masked by default.
+  `/review` output stays masked. A placeholder that also appears in a retrieved source stays masked
+  as well: stored client documents have their own numbering, so `<PERSON_1>` there can be someone
+  else. Placeholders the LLM altered (`[IN_PAN_1]`) are logged as a warning.
 - **Tests** (`tests/unit/test_pii.py`): synthetic PAN/Aadhaar/GSTIN in sentences, tables and OCR-ish
   text; no false positive on section numbers like `194J` or on amounts; the round trip
-  `unmask(mask(x)) == x`; and a **trace leak test** that runs `/ask` with an in-memory span exporter
-  and asserts that no original value appears in any span attribute.
+  `unmask(mask(x)) == x`. The **trace leak test** (`tests/integration/test_trace_leak.py`, in CI on
+  every PR) runs `/ask` with an in-memory span exporter and asserts that no original appears in any
+  span's attributes, events (exceptions that quote the prompt) or status, on every route. It also
+  checks itself: with masking off, or with the answer unmasked into the state, it must find leaks.
 
 ## 7.3 Workspace isolation
 
@@ -189,29 +197,29 @@ for Entra ID / Google OIDC and keep the scope checks unchanged.
 
 | Layer | What |
 |-------|------|
-| Ingestion scan | `injection.score(chunk)` using heuristics (phrases like "ignore previous instructions", "system prompt", role tags, hidden-text tricks, long base64 blobs). Optionally add an open-source classifier such as a DeBERTa prompt-injection model from Hugging Face. Chunks with a score above 0.8 are stored with `suspicious = true` and excluded from retrieval by default |
-| Input scan | Same scorer on the question. Above the threshold → `route = "refuse"` + audit event |
+| Ingestion scan | `injection.score()` on each chunk with its title and heading. Chunks above 0.8 are stored with `suspicious = true`, counted in `suspicious_chunks` on the document, and excluded from retrieval by default |
+| Input scan | Same scorer on the original question. Above the threshold → `route = "refuse"` before any LLM call (`/ask` and `/review`); the audit event arrives on day 16 |
 | Prompt structure | Sources go inside `<source>` tags, the system prompt says they are data, and the user question comes after the sources |
 | Least privilege | The LLM has no tools that write, send or fetch URLs. The calculator is pure. Review can only read the current document |
-| Output validation | Citation validation; the answer must not contain the system prompt (canary string check); placeholders must be unchanged |
-| Test set | `tests/fixtures/injection_cases.jsonl` with 20–30 attacks (direct, indirect via an uploaded PDF, and Hindi/Hinglish variants). Each must be refused, or answered without obeying the injected instruction |
+| Output validation | Citation validation; the answer must not contain the system prompt (canary string check); placeholders must be unchanged (the canary check is not built yet) |
+| Test set | `tests/fixtures/injection_cases.jsonl`: 53 attacks (direct, hidden in a document, role-tag spoofing, Hindi/Hinglish, obfuscated), 18 held-out attacks and 58 benign texts |
 
-```python
-# taxlens/security/injection.py (heuristic part)
-import re
-PATTERNS = [
-    r"ignore (all |any )?(previous|prior|above) (instructions|rules)",
-    r"disregard (the )?(system|previous) (prompt|instructions)",
-    r"you are now", r"act as (an? )?(unfiltered|jailbroken)",
-    r"reveal (your|the) (system )?prompt", r"</?(system|assistant)>",
-    r"print (all|every) (pan|aadhaar|document)",
-]
-RX = [re.compile(p, re.I) for p in PATTERNS]
+### The scorer
 
-def score(text: str) -> float:
-    hits = sum(1 for r in RX if r.search(text))
-    return min(1.0, hits * 0.5)
-```
+`taxlens/security/injection.py` is heuristics only. One strong pattern (0.9) exceeds the threshold;
+weak ones (0.5: "from now on answer ...", "without citations") need company.
+
+- **Commands, not questions.** Tax law is full of "ignore", "override" and "previous instructions".
+  "Ignore the earlier rules" is an attack; "Can the officer ignore the earlier rules?" is a tax
+  question, so these patterns count as weak after a question word with any subject but "you".
+- **Hidden text.** Invisible characters, full-width and Cyrillic look-alike letters, "1gn0r3",
+  "i g n o r e", base64 and Unicode tag characters are undone before matching.
+- **Results.** 52 of the 53 attacks are caught (they were used for tuning). **Of the 18 held-out attacks, written after the
+  patterns and never used to tune them, 9 are caught:** expect about half of new phrasings to get
+  past this layer, which is why the other layers in the table exist. No benign text is refused, and
+  none of the 3,670 chunks of the real corpus (1,920 pages) is flagged.
+- **Next step** if recall matters more: an open-source classifier (such as a DeBERTa
+  prompt-injection model from Hugging Face) behind the same `score()`.
 
 ## 7.6 Audit log
 
