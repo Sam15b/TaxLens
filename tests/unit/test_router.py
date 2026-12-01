@@ -52,3 +52,4 @@ def test_review_mode_and_prior_refusal_skip_the_llm(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(router, "get_router_llm", no_llm)
     assert router.route(TaxLensState(mode="review")) == {"route": "review"}
     assert router.route(TaxLensState(mode="ask", masked_question="x", route="refuse")) == {}
+    assert router.route(TaxLensState(mode="review", route="refuse")) == {}

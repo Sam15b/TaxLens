@@ -42,7 +42,7 @@ WINDOW_CHARS = 10_000
 WINDOW_OVERLAP = 300
 
 _PLACEHOLDER = re.compile(rf"<(?:{'|'.join(ENTITIES)})_\d{{1,5}}>")
-# A placeholder as an LLM may have rewritten it: IN_PAN_1, [in_pan_1], <IN PAN 1>, IN_PAN_1
+# A placeholder as an LLM may have rewritten it: no brackets, lower case, spaces, "\_" for "_"
 _ALTERED = re.compile(
     "|".join(
         rf"<\s*{name}[\s_\\-]*\d{{0,5}}\s*/?>|\b{name}[_\\-]{{1,2}}\d{{1,5}}\b"

@@ -1,9 +1,10 @@
 """Input and output guards around every request.
 
-``input_guard`` masks the question. It reads the original from the request's PII scope, not from
-the state, because the state is traced. ``output_guard`` turns validated source numbers into
-citations, answers refusals politely and attaches the disclaimer. For ``/ask`` it also unmasks the
-answer, into the PII scope and not into the state; ``/review`` output stays masked.
+``input_guard`` refuses prompt injections and masks the question. It reads the original from the
+request's PII scope, not from the state, because the state is traced. ``output_guard`` turns
+validated source numbers into citations, answers refusals politely and attaches the disclaimer.
+For ``/ask`` it also unmasks the answer, into the PII scope and not into the state; ``/review``
+output stays masked.
 """
 
 import logging
@@ -12,18 +13,29 @@ from typing import Any
 from taxlens.agent.nodes.qa import citation_for
 from taxlens.agent.prompts import DISCLAIMER, REFUSAL, format_sources
 from taxlens.agent.state import TaxLensState
+from taxlens.security import injection
 from taxlens.security.context import current_pii
 from taxlens.security.pii import PIIMasker, altered_placeholders, find_placeholders, get_masker
 from taxlens.security.text import strip_invisible
 
 log = logging.getLogger(__name__)
 
+INJECTION_REASON = "possible prompt injection"
+
 
 def input_guard(state: TaxLensState) -> dict[str, Any]:
     pii = current_pii()
+    # Both on the original: masking could break up an attack, and invisible characters are one of
+    # the things the injection scorer looks for.
+    risk = injection.score(pii.question)
     masked = get_masker().mask(strip_invisible(pii.question))
     pii.mapping.update(masked.mapping)
-    return {"masked_question": masked.text, "attempts": state.get("attempts", 0)}
+    out = {"masked_question": masked.text, "attempts": state.get("attempts", 0)}
+    if risk > injection.THRESHOLD:
+        # TODO(day 16): audit event `refused_injection`
+        log.warning("refused a question: injection score %.1f", risk)
+        out |= {"route": "refuse", "route_reason": INJECTION_REASON}
+    return out
 
 
 def output_guard(state: TaxLensState) -> dict[str, Any]:

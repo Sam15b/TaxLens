@@ -24,10 +24,10 @@ def get_router_llm() -> Any:
 
 
 def route(state: TaxLensState) -> dict[str, Any]:
+    if state.get("route") == "refuse":  # input_guard already refused it, review or not
+        return {}
     if state.get("mode") == "review":
         return {"route": "review"}
-    if state.get("route") == "refuse":  # input_guard already refused it
-        return {}
     decision = get_router_llm().invoke(ROUTER_PROMPT.format(q=state["masked_question"]))
     if not isinstance(decision, RouteDecision):
         decision = RouteDecision.model_validate(decision)
