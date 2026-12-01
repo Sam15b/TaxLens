@@ -22,7 +22,7 @@ class FakeExtractor:
 def run(monkeypatch: pytest.MonkeyPatch, extracted: Any, question: str = "q") -> dict[str, Any]:
     fake = FakeExtractor(extracted)
     monkeypatch.setattr(calc, "get_extractor", lambda: fake)
-    out = calc.run({"question": question, "masked_question": question})
+    out = calc.run({"masked_question": question})
     assert question in fake.prompts[0] and "Do not compute any tax" in fake.prompts[0]
     return out
 

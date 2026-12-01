@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter
 
 from taxlens.agent.citations import is_not_found
-from taxlens.agent.graph import get_graph
+from taxlens.agent.graph import answer_question
 from taxlens.agent.prompts import PROMPT_VERSION
 from taxlens.api.middleware import current_request_id
 from taxlens.api.schemas import (
@@ -60,15 +60,11 @@ def ask(req: AskRequest) -> AskResponse:
     with request_span(
         "ask", prompt_version=PROMPT_VERSION, request_id=current_request_id() or ""
     ) as span:
-        result = get_graph().invoke(
-            {
-                "mode": "ask",
-                "question": req.question,
-                "workspace_ids": [PUBLIC_WORKSPACE_ID],
-                "filters": req.filters.to_search_filters() if req.filters else None,
-                "top_k": req.top_k,
-                "attempts": 0,
-            }
+        result = answer_question(
+            req.question,
+            workspace_ids=[PUBLIC_WORKSPACE_ID],
+            filters=req.filters.to_search_filters() if req.filters else None,
+            top_k=req.top_k,
         )
         span.set_attribute("route", result.get("route", "qa"))
         trace_id = current_trace_id()  # None when tracing is off

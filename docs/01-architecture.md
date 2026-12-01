@@ -359,9 +359,7 @@ class TaxLensState(TypedDict, total=False):
     user_id: str
     workspace_ids: list[str]        # client workspace + "public"
     mode: Literal["ask", "review"]  # set by the endpoint
-    question: str                   # original (never sent to LLM)
-    masked_question: str
-    pii_map: dict[str, str]         # placeholder -> original, request-scoped only
+    masked_question: str            # the original and the PII map are NOT in the state (it is traced)
     document_text: str              # for review mode (already masked)
     route: Literal["qa", "calc", "review", "refuse"]
     hits: list[SearchHit]
@@ -376,14 +374,19 @@ Nodes (`taxlens/agent/nodes/`):
 
 | Node | Input → Output | Notes |
 |------|----------------|-------|
-| `input_guard` | question → masked_question, pii_map | Runs Presidio and the injection detector |
-| `route` | masked_question → route | Skipped when `mode == "review"`. Uses `with_structured_output(RouteDecision)` |
+| `input_guard` | original question (PII scope) → masked_question | Runs the injection detector (high score → `refuse`) and Presidio |
+| `route` | masked_question → route | Skipped when the guard refused or `mode == "review"`. Uses `with_structured_output(RouteDecision)` |
 | `retrieve` | masked_question → hits | Hybrid search over `workspace_ids`, k = 8 |
 | `generate` | hits + question → answer | Prompt requires `[S1]`-style citations, or the exact "not found" string |
 | `check_citations` | answer, hits → citations | Every `[S#]` must exist in hits, and every paragraph needs at least one citation |
 | `calc` | masked_question → answer | LLM extracts `TaxInput`, then `compute_tax()` does the arithmetic |
 | `review` | document_text → findings | Classify document type, retrieve relevant provisions, return structured findings with citations |
-| `output_guard` | answer → answer | Unmask placeholders only for the requesting user, attach disclaimer |
+| `output_guard` | answer → citations, disclaimer | Unmasks the answer for the requesting user, into the PII scope (`/ask` only) |
+
+Callers use `answer_question()` (`taxlens/agent/graph.py`), which opens the request's **PII scope**
+(`taxlens/security/context.py`): the original question, the placeholder mapping and the unmasked
+answer. LangGraph's root span exports the graph's whole input and output, so none of the three may
+ever be part of the state. See [Security § 7.2](07-security-compliance.md#72-pii-masking).
 
 ## 1.6 Data model
 

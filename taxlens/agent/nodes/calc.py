@@ -82,8 +82,7 @@ def format_answer(r: TaxResult) -> str:
 
 
 def run(state: TaxLensState) -> dict[str, Any]:
-    question = state.get("masked_question") or state["question"]
-    raw = get_extractor().invoke(CALC_PROMPT.format(q=question))
+    raw = get_extractor().invoke(CALC_PROMPT.format(q=state["masked_question"]))
     ext = raw if isinstance(raw, CalcExtraction) else CalcExtraction.model_validate(raw)
     if ext.gross_income is None:
         return {"answer": ext.clarification or DEFAULT_CLARIFICATION, "calculation": None}

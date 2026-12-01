@@ -4,8 +4,9 @@ from typing import Any
 
 import pytest
 
-from taxlens.agent.graph import MAX_ATTEMPTS, build_graph
+from taxlens.agent.graph import MAX_ATTEMPTS, answer_question, build_graph
 from taxlens.agent.prompts import DISCLAIMER, NOT_FOUND, REFUSAL, RETRY_HINT
+from taxlens.security.context import pii_scope
 from tests.fakes import FakeVectorStore, ScriptedChatModel, corpus_chunks, wire_qa
 
 CITED = "Section 194J of the Income-tax Act, 1961 requires TDS at 10% on professional fees [S1]."
@@ -19,8 +20,7 @@ def store() -> FakeVectorStore:
 
 
 def ask(question: str, workspaces: list[str] | None = None) -> dict[str, Any]:
-    state = {"question": question, "workspace_ids": workspaces or ["public"], "attempts": 0}
-    return dict(build_graph().invoke(state))
+    return answer_question(question, workspace_ids=workspaces or ["public"])
 
 
 def test_cited_answer(monkeypatch: pytest.MonkeyPatch, store: FakeVectorStore) -> None:
@@ -75,17 +75,10 @@ def test_no_hits_skips_the_llm(monkeypatch: pytest.MonkeyPatch, store: FakeVecto
 def test_masked_question_is_what_leaves_the_process(
     monkeypatch: pytest.MonkeyPatch, store: FakeVectorStore
 ) -> None:
-    from taxlens.agent.nodes import qa
-
     llm = ScriptedChatModel(CITED)
     wire_qa(monkeypatch, store, llm)
-    state: dict[str, Any] = {
-        "question": "TDS on fees paid by ABCDE1234F?",
-        "masked_question": "TDS on fees paid by <IN_PAN_1>?",  # as the day-14 guard will set it
-        "workspace_ids": ["public"],
-    }
-    state |= qa.retrieve(state)  # type: ignore[arg-type]
-    state |= qa.generate(state)  # type: ignore[arg-type]
+    out = ask("TDS on fees paid by PAN ABCDE1234F?")
+    assert out["masked_question"] == "TDS on fees paid by PAN <IN_PAN_1>?"
     human = llm.prompts[0][1].content
     assert "<IN_PAN_1>" in human and "ABCDE1234F" not in human
 
@@ -158,16 +151,13 @@ def test_every_graph_path(
 ) -> None:
     llm = ScriptedChatModel(*replies)
     router = wire_qa(monkeypatch, store, llm, route=route)
-    state = {
-        "mode": mode,
-        "question": "TDS on professional fees?",
-        "workspace_ids": workspaces or ["public"],
-    }
+    state = {"mode": mode, "workspace_ids": workspaces or ["public"]}
     visited, final = [], {}
-    for update in build_graph().stream(state, stream_mode="updates"):
-        for node, values in update.items():
-            visited.append(node)
-            final.update(values or {})
+    with pii_scope("TDS on professional fees?"):
+        for update in build_graph().stream(state, stream_mode="updates"):
+            for node, values in update.items():
+                visited.append(node)
+                final.update(values or {})
     assert visited == [*path, "output_guard"], name
     assert llm.replies == []  # every scripted reply was used, and no more
     assert router.calls == (0 if mode == "review" else 1)

@@ -22,6 +22,7 @@ from taxlens.ingestion.loaders import load_pdf, needs_ocr
 from taxlens.ingestion.metadata import extract_metadata
 from taxlens.llm.embeddings import embed_texts
 from taxlens.retrieval.base import ChunkRecord, VectorStore, chunk_id
+from taxlens.security.injection import is_suspicious
 from taxlens.storage.base import Repository
 from taxlens.storage.models import Document
 
@@ -55,6 +56,13 @@ def source_metadata(source: dict[str, Any] | None, text: str) -> dict[str, Any]:
     return meta
 
 
+def _is_suspicious(doc: Document, text: str, meta: dict[str, Any]) -> bool:
+    """Whether what the LLM would see of this chunk (its title and heading too) looks like a prompt
+    injection. Such chunks are stored but left out of retrieval."""
+    title = meta.get("title") or doc.title or ""
+    return is_suspicious("\n".join([title, meta.get("heading") or "", text]))
+
+
 def _record(doc: Document, text: str, meta: dict[str, Any], vector: list[float]) -> ChunkRecord:
     return ChunkRecord(
         id=chunk_id(doc.id, meta["chunk_no"]),
@@ -72,7 +80,7 @@ def _record(doc: Document, text: str, meta: dict[str, Any], vector: list[float])
         issued_on=meta.get("issued_on"),
         page=meta.get("page"),
         source_url=meta.get("source_url"),
-        suspicious=False,  # the injection detector arrives in week 3
+        suspicious=_is_suspicious(doc, text, meta),
     )
 
 
@@ -109,7 +117,9 @@ def ingest_document(
     try:
         pages = load_pdf(local_path(doc))
         if needs_ocr(pages):
-            repo.update_document(workspace_id, document_id, status="needs_ocr", chunk_count=0)
+            repo.update_document(
+                workspace_id, document_id, status="needs_ocr", chunk_count=0, suspicious_chunks=0
+            )
             return 0
         # Low-text pages stay in as blanks, so page numbers in citations stay right.
         cleaned = clean_pages(["" if p.needs_ocr else p.text for p in pages])
@@ -124,11 +134,15 @@ def ingest_document(
     except Exception as exc:
         repo.update_document(workspace_id, document_id, status="failed", error=str(exc)[:500])
         raise
+    suspicious = sum(r.suspicious for r in records)
+    if suspicious:
+        log.warning("%s: %d suspicious chunks kept out of retrieval", document_id, suspicious)
     repo.update_document(
         workspace_id,
         document_id,
         status="indexed",
         chunk_count=len(records),
+        suspicious_chunks=suspicious,
         dense_model=settings.embedding_model,
         sparse_model=settings.sparse_model,
     )
