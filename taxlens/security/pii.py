@@ -10,7 +10,7 @@ The mapping holds the originals: never log it, persist it or put it in a traced 
 import logging
 import re
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from typing import Literal
@@ -42,6 +42,14 @@ WINDOW_CHARS = 10_000
 WINDOW_OVERLAP = 300
 
 _PLACEHOLDER = re.compile(rf"<(?:{'|'.join(ENTITIES)})_\d{{1,5}}>")
+# A placeholder as an LLM may have rewritten it: IN_PAN_1, [in_pan_1], <IN PAN 1>, IN_PAN_1
+_ALTERED = re.compile(
+    "|".join(
+        rf"<\s*{name}[\s_\\-]*\d{{0,5}}\s*/?>|\b{name}[_\\-]{{1,2}}\d{{1,5}}\b"
+        for name in (e.replace("_", r"[\s_\\-]{1,2}") for e in ENTITIES)
+    ),
+    re.IGNORECASE,
+)
 _SAKA_DATE = re.compile(SAKA_DATE, re.IGNORECASE)
 _WORD = re.compile(r"[^\W\d_]+(?:['’-][^\W\d_]+)*\.?")
 _TITLES = frozenset("mr mrs ms miss shri shrimati sri smt kumari late dr".split())
@@ -140,6 +148,18 @@ class PIIMasker:
 def get_masker() -> PIIMasker:
     """The shared masker: the spaCy model is loaded once, on first use."""
     return PIIMasker()
+
+
+def find_placeholders(text: str) -> set[str]:
+    return set(_PLACEHOLDER.findall(text))
+
+
+def altered_placeholders(text: str, known: Iterable[str]) -> list[str]:
+    """What looks like a placeholder in ``text`` but is none of the ``known`` ones. These stay in
+    an unmasked text, so the user sees a placeholder instead of their own value."""
+    known = set(known)
+    rest = _PLACEHOLDER.sub(lambda m: " " if m[0] in known else m[0], text)
+    return sorted({m[0] for m in _ALTERED.finditer(rest)})
 
 
 def partial_mask(entity_type: str, value: str) -> str:

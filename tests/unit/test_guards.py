@@ -7,8 +7,9 @@ import pytest
 
 from taxlens.agent import graph
 from taxlens.agent.nodes import guards
+from taxlens.agent.prompts import REFUSAL
 from taxlens.ingestion.pipeline import load_sources
-from taxlens.retrieval.base import SearchFilters
+from taxlens.retrieval.base import SearchFilters, SearchHit
 from taxlens.security.context import RequestPII, current_pii, pii_scope
 from tests.fakes import FakeVectorStore, ScriptedChatModel, corpus_chunks, wire_qa
 from tests.pii import aadhaar
@@ -131,3 +132,111 @@ def test_hindi_joiners_survive() -> None:
     hindi = "\u0915\u094d\u200d\u0937 \u0915\u094d\u200c\u0937"
     with pii_scope(hindi):
         assert guards.input_guard({})["masked_question"] == hindi
+
+
+# ── output_guard ─────────────────────────────────────────────────────────────
+
+ECHO = "TDS at 10% applies to the fees paid to PAN <IN_PAN_1> (Aadhaar <IN_AADHAAR_1>) [S1]."
+
+
+def test_round_trip_through_the_graph(
+    monkeypatch: pytest.MonkeyPatch, store: FakeVectorStore
+) -> None:
+    llm = ScriptedChatModel(ECHO)
+    wire_qa(monkeypatch, store, llm)
+    out = graph.answer_question(QUESTION, workspace_ids=["public"])
+    assert PAN not in str(llm.prompts) and "<IN_PAN_1>" in str(llm.prompts)
+    assert out["answer"] == (
+        f"TDS at 10% applies to the fees paid to PAN {PAN} (Aadhaar {AADHAAR}) [S1]."
+    )
+
+
+def test_unmasked_answer_never_enters_the_state(
+    monkeypatch: pytest.MonkeyPatch, store: FakeVectorStore
+) -> None:
+    wire_qa(monkeypatch, store, ScriptedChatModel(ECHO))
+    with pii_scope(QUESTION) as pii:
+        final = graph.build_graph().invoke({"mode": "ask", "workspace_ids": ["public"]})
+        assert final["answer"] == ECHO
+        assert pii.answer is not None and PAN in pii.answer
+        assert PAN not in repr(final)
+    assert pii.answer is None
+
+
+def test_clarification_is_unmasked(monkeypatch: pytest.MonkeyPatch, store: FakeVectorStore) -> None:
+    from langchain_core.runnables import RunnableLambda
+
+    from taxlens.agent.nodes import calc
+
+    wire_qa(monkeypatch, store, ScriptedChatModel(), route="calc")
+    ask_back = calc.CalcExtraction(clarification="What is the income of <IN_PAN_1>?")
+    monkeypatch.setattr(calc, "get_extractor", lambda: RunnableLambda(lambda _: ask_back))
+    out = graph.answer_question(f"Tax for PAN {PAN}?", workspace_ids=["public"])
+    assert out["answer"] == f"What is the income of {PAN}?"
+
+
+@pytest.mark.parametrize("state", [{"mode": "review"}, {}])
+def test_only_ask_is_unmasked(state: dict[str, Any]) -> None:
+    with pii_scope() as pii:
+        pii.mapping["<IN_PAN_1>"] = PAN
+        out = guards.output_guard({**state, "answer": "PAN <IN_PAN_1>", "route": "review"})  # type: ignore[typeddict-item]
+        assert pii.answer is None
+    assert PAN not in repr(out)
+
+
+def test_a_placeholder_that_is_also_in_a_source_stays_masked() -> None:
+    """<PERSON_1> of a stored client document is not the <PERSON_1> of the question."""
+    hit = SearchHit("d#00000", "d", "Fees were paid to <PERSON_1>.", 1.0, {"doc_type": "act"})
+    with pii_scope() as pii:
+        pii.mapping.update({"<PERSON_1>": "Ravi Kumar", "<IN_PAN_1>": PAN})
+        guards.output_guard(
+            {
+                "mode": "ask",
+                "masked_question": "Was <PERSON_1> (<IN_PAN_1>) paid?",
+                "hits": [hit],
+                "answer": "<PERSON_1> was paid, PAN <IN_PAN_1> [S1].",
+            }
+        )
+        assert pii.answer == f"<PERSON_1> was paid, PAN {PAN} [S1]."
+
+
+def test_a_placeholder_typed_by_the_user_is_not_a_value(
+    monkeypatch: pytest.MonkeyPatch, store: FakeVectorStore
+) -> None:
+    answer = "<IN_PAN_1> and <IN_PAN_2> must quote their PAN on the fee invoice [S1]."
+    wire_qa(monkeypatch, store, ScriptedChatModel(answer))
+    out = graph.answer_question(f"TDS for <IN_PAN_1> and PAN {PAN}?", workspace_ids=["public"])
+    assert out["answer"] == answer.replace("<IN_PAN_2>", PAN)
+
+
+@pytest.mark.parametrize(
+    ("answer", "altered"),
+    [
+        ("PAN <IN_PAN_1> is valid.", []),
+        ("A person 1 year old, PAN 1, phone number 2.", []),
+        ("PAN <IN_PAN_2> is valid.", ["<IN_PAN_2>"]),
+        ("PAN <in_pan_1>", ["<in_pan_1>"]),
+        ("PAN [IN_PAN_1]", ["IN_PAN_1"]),
+        ("PAN <IN PAN 1>", ["<IN PAN 1>"]),
+        (r"PAN IN\_PAN\_1", [r"IN\_PAN\_1"]),
+        ("PAN <IN_PAN_1> and <IN_PAN>", ["<IN_PAN>"]),
+    ],
+)
+def test_altered_placeholders_are_logged(
+    answer: str, altered: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    with pii_scope() as pii:
+        pii.mapping["<IN_PAN_1>"] = PAN
+        guards.output_guard({"mode": "ask", "masked_question": "<IN_PAN_1>?", "answer": answer})
+    warnings = [r.getMessage() for r in caplog.records]
+    assert len(warnings) == bool(altered)
+    if altered:
+        assert warnings[0].endswith(f"{len(altered)} placeholder(s): {', '.join(altered)}")
+        assert PAN not in warnings[0]
+
+
+def test_refusal_unmasks_nothing() -> None:
+    with pii_scope() as pii:
+        pii.mapping["<IN_PAN_1>"] = PAN
+        out = guards.output_guard({"mode": "ask", "route": "refuse", "answer": "<IN_PAN_1>"})
+        assert out["answer"] == REFUSAL and pii.answer is None

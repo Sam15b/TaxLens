@@ -1,4 +1,4 @@
-"""Request-scoped PII: the raw question and the placeholder mapping.
+"""Request-scoped PII: the raw question, the placeholder mapping and the unmasked answer.
 
 Everything in the LangGraph state, including its initial input and final output, is exported to
 Phoenix by the tracing callbacks and would be persisted by a checkpointer. So the originals live
@@ -21,6 +21,7 @@ class RequestPII:
 
     question: str = field(repr=False)
     mapping: dict[str, str] = field(default_factory=dict, repr=False)  # placeholder -> original
+    answer: str | None = field(default=None, repr=False)  # unmasked, for the requesting user only
 
 
 _current: ContextVar[RequestPII | None] = ContextVar("request_pii", default=None)
@@ -37,6 +38,7 @@ def pii_scope(question: str = "") -> Iterator[RequestPII]:
     finally:
         _current.reset(token)
         pii.question = ""
+        pii.answer = None
         pii.mapping.clear()
 
 

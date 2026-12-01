@@ -92,7 +92,8 @@ def answer_question(
     top_k: int | None = None,
 ) -> dict[str, Any]:
     """Run the graph on one question. The way in for every caller: the question goes into the PII
-    scope and never into the graph's input, which is traced."""
+    scope and never into the graph's input, which is traced. The unmasked answer comes back the
+    same way and is put into the result only after the graph, and its trace, have ended."""
     if filters and filters.act:  # free text, and filters are part of the traced state
         filters = replace(filters, act=get_masker().mask(filters.act).text)
     state: TaxLensState = {
@@ -103,5 +104,8 @@ def answer_question(
     }
     if top_k is not None:
         state["top_k"] = top_k
-    with pii_scope(question):
-        return dict(get_graph().invoke(state))
+    with pii_scope(question) as pii:
+        result = dict(get_graph().invoke(state))
+        if pii.answer is not None:
+            result["answer"] = pii.answer
+    return result
