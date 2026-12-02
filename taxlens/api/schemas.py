@@ -92,6 +92,15 @@ class RedactResponse(BaseModel):
     entities: list[EntityOut]
 
 
+class TokenResponse(BaseModel):
+    """OAuth2 token response (RFC 6749 § 5.1). ``scope`` lists the scopes actually granted."""
+
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"  # noqa: S105 - the OAuth2 token type, not a secret
+    expires_in: int  # seconds
+    scope: str  # space-separated
+
+
 class ErrorBody(BaseModel):
     code: str
     message: str
