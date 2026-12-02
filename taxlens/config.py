@@ -6,7 +6,7 @@ See docs/02-project-structure.md § 2.3.
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Provider = Literal["gemini", "groq", "ollama"]
@@ -83,6 +83,14 @@ class Settings(BaseSettings):
     phoenix_collector_endpoint: str | None = "http://localhost:6006/v1/traces"
     langsmith_project: str = "taxlens"
     langsmith_api_key: SecretStr | None = None  # datasets + experiments (free Developer plan)
+
+    @model_validator(mode="after")
+    def _real_jwt_secret_in_prod(self) -> "Settings":
+        """Anyone who knows the default secret could sign their own admin token."""
+        secret = self.jwt_secret.get_secret_value()
+        if self.app_env == "prod" and len(secret.encode()) < 32:  # also rejects "change-me"
+            raise ValueError("JWT_SECRET must be set to a random value of at least 32 bytes")
+        return self
 
 
 @lru_cache

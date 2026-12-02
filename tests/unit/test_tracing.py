@@ -7,6 +7,7 @@ checks the real OpenInference instrumentation without a collector.
 from collections.abc import Iterator
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -14,7 +15,6 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from taxlens.agent.graph import get_graph
 from taxlens.agent.prompts import PROMPT_VERSION
-from taxlens.main import create_app
 from taxlens.observability import tracing
 from tests.fakes import FakeVectorStore, ScriptedChatModel, corpus_chunks, wire_qa
 
@@ -59,14 +59,17 @@ def test_setup_is_idempotent(exporter: InMemorySpanExporter) -> None:
 
 
 def test_ask_is_one_trace_with_node_spans(
-    exporter: InMemorySpanExporter, monkeypatch: pytest.MonkeyPatch
+    exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+    api_app: FastAPI,
+    auth_headers: dict[str, str],
 ) -> None:
     store = FakeVectorStore()
     store.upsert(corpus_chunks())
     wire_qa(monkeypatch, store, ScriptedChatModel(CITED))
     get_graph.cache_clear()
 
-    r = TestClient(create_app()).post(
+    r = TestClient(api_app, headers=auth_headers).post(
         "/ask", json={"question": "TDS rate on fees?"}, headers={"X-Request-Id": "req-42"}
     )
     assert r.status_code == 200
@@ -86,13 +89,16 @@ def test_ask_is_one_trace_with_node_spans(
 
 
 def test_question_text_is_not_a_root_span_attribute(
-    exporter: InMemorySpanExporter, monkeypatch: pytest.MonkeyPatch
+    exporter: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+    api_app: FastAPI,
+    auth_headers: dict[str, str],
 ) -> None:
     store = FakeVectorStore()
     store.upsert(corpus_chunks())
     wire_qa(monkeypatch, store, ScriptedChatModel(CITED))
     get_graph.cache_clear()
-    TestClient(create_app()).post("/ask", json={"question": "TDS rate on fees?"})
+    TestClient(api_app, headers=auth_headers).post("/ask", json={"question": "TDS rate on fees?"})
     root = _by_name(exporter.get_finished_spans())["ask"]
     assert root.attributes is not None
     assert all("TDS rate" not in str(v) for v in root.attributes.values())

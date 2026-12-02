@@ -1,11 +1,14 @@
 """POST /redact through the real app. All values are synthetic."""
 
 import logging
+from collections.abc import Callable
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from taxlens.main import create_app
+from taxlens.security.auth import create_access_token
+from taxlens.storage.models import User
 from tests.pii import aadhaar
 
 PAN, AADHAAR, GSTIN = "AAAPZ1234C", aadhaar("29990000111"), "29AAAPZ1234C1Z5"
@@ -20,9 +23,28 @@ ORIGINALS = [
 ]
 
 
-@pytest.fixture(scope="module")
-def client() -> TestClient:
-    return TestClient(create_app())
+@pytest.fixture
+def client(api_app: FastAPI, auth_headers: dict[str, str]) -> TestClient:
+    return TestClient(api_app, headers=auth_headers)
+
+
+def test_no_token_is_a_401_and_the_text_is_not_echoed(api_app: FastAPI) -> None:
+    r = TestClient(api_app).post("/redact", json={"text": PARAGRAPH})
+    assert r.status_code == 401
+    assert r.headers["WWW-Authenticate"] == 'Bearer scope="redact"'
+    assert [value for value in ORIGINALS if value in r.text] == []
+
+
+def test_without_the_redact_scope_it_is_a_403(
+    api_app: FastAPI, make_user: Callable[..., User]
+) -> None:
+    user = make_user(email="asker@example.com", scopes=["ask"])
+    token = create_access_token(user.id, ["ask"], [])
+    r = TestClient(api_app).post(
+        "/redact", json={"text": PARAGRAPH}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert r.status_code == 403
+    assert r.json()["error"]["message"] == "Missing scope(s): redact"
 
 
 def test_placeholder_mode_is_the_default(client: TestClient) -> None:

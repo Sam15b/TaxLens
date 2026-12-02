@@ -1,16 +1,17 @@
-"""``POST /ask``: a cited answer from the indexed corpus.
+"""``POST /ask``: a cited answer from the indexed corpus (docs/05-api-reference.md § 5.4).
 
-Week 1 version: no auth yet, and only the ``public`` workspace is searched. Auth, workspaces and
-scopes arrive on day 15 (docs/05-api-reference.md § 5.4).
+Needs the ``ask`` scope. The public corpus is always searched; with an ``X-Workspace-Id`` header
+the caller's workspace is searched too, after checking that they are a member of it.
 """
 
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Security
 
 from taxlens.agent.citations import is_not_found
 from taxlens.agent.graph import answer_question
 from taxlens.agent.prompts import PROMPT_VERSION
+from taxlens.api.deps import CurrentUser, get_current_user, get_optional_workspace
 from taxlens.api.middleware import current_request_id
 from taxlens.api.schemas import (
     AskRequest,
@@ -52,17 +53,26 @@ def to_response(result: dict[str, Any], trace_id: str | None = None) -> AskRespo
     "/ask",
     response_model=AskResponse,
     responses={
+        401: {"model": ErrorResponse, "description": "Missing, invalid or expired token"},
+        403: {"model": ErrorResponse, "description": "No `ask` scope, or not a member"},
         422: {"model": ErrorResponse, "description": "Validation error"},
         503: {"model": ErrorResponse, "description": "No LLM provider available"},
     },
 )
-def ask(req: AskRequest) -> AskResponse:
+def ask(
+    req: AskRequest,
+    user: Annotated[CurrentUser, Security(get_current_user, scopes=["ask"])],
+    workspace_id: Annotated[str | None, Security(get_optional_workspace, scopes=["ask"])],
+) -> AskResponse:
+    workspace_ids = [PUBLIC_WORKSPACE_ID]
+    if workspace_id is not None and workspace_id != PUBLIC_WORKSPACE_ID:
+        workspace_ids.append(workspace_id)
     with request_span(
         "ask", prompt_version=PROMPT_VERSION, request_id=current_request_id() or ""
     ) as span:
         result = answer_question(
             req.question,
-            workspace_ids=[PUBLIC_WORKSPACE_ID],
+            workspace_ids=workspace_ids,
             filters=req.filters.to_search_filters() if req.filters else None,
             top_k=req.top_k,
         )

@@ -14,6 +14,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
@@ -25,7 +26,6 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from taxlens.agent.graph import build_graph
 from taxlens.agent.nodes import calc, guards, qa, router
 from taxlens.agent.nodes.router import RouteDecision
-from taxlens.main import create_app
 from taxlens.observability import tracing
 from taxlens.security.context import current_pii, pii_scope
 from taxlens.security.pii import MaskResult
@@ -61,8 +61,8 @@ def exporter(monkeypatch: pytest.MonkeyPatch) -> Iterator[InMemorySpanExporter]:
 
 
 @pytest.fixture
-def client() -> TestClient:
-    return TestClient(create_app(), raise_server_exceptions=False)
+def client(api_app: FastAPI, auth_headers: dict[str, str]) -> TestClient:
+    return TestClient(api_app, headers=auth_headers, raise_server_exceptions=False)
 
 
 @pytest.fixture

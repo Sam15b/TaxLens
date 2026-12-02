@@ -8,7 +8,7 @@ FastAPI generates the OpenAPI spec automatically. In a running app it is at `/do
 | Item | Rule |
 |------|------|
 | Auth | `Authorization: Bearer <JWT>` on everything except `/health`, `/ready`, `/auth/token` |
-| Workspace | `X-Workspace-Id: <uuid>` header. The caller must be a member. The public corpus is always searched in addition |
+| Workspace | `X-Workspace-Id: <uuid>` header. The caller must be a member, by the token's `ws` claim **and** the database (a removed member gets 403 at once). The public corpus is always searched in addition |
 | Scopes | `ask`, `review`, `ingest`, `redact`, `admin` |
 | IDs | UUIDv4 strings |
 | Errors | `{"error": {"code": "string", "message": "string", "request_id": "string"}}` |
@@ -17,9 +17,9 @@ FastAPI generates the OpenAPI spec automatically. In a running app it is at `/do
 
 | Status | When |
 |--------|------|
-| 400 | Validation passed but the request makes no sense (e.g. an empty PDF) |
-| 401 | Missing, invalid or expired token |
-| 403 | Missing scope, or not a member of the workspace |
+| 400 | Validation passed but the request makes no sense (e.g. an empty PDF); `invalid_grant` for a failed login |
+| 401 | Missing, invalid or expired token, or the user was deleted or deactivated (`unauthorized` / `invalid_token`, with a `WWW-Authenticate: Bearer` header) |
+| 403 | Missing scope (`insufficient_scope`), or not a member of the workspace (`forbidden`) |
 | 413 | Upload larger than `MAX_UPLOAD_MB` |
 | 415 | Not a PDF (checked by magic bytes, not just the extension) |
 | 422 | Pydantic validation error (`validation_error`). The rejected input is never repeated, since it may hold PII |
@@ -38,10 +38,18 @@ username=analyst@example.com&password=...&scope=ask review ingest
 ```
 
 ```json
-{ "access_token": "eyJhbGciOi...", "token_type": "bearer", "expires_in": 3600 }
+{ "access_token": "eyJhbGciOi...", "token_type": "bearer", "expires_in": 3600, "scope": "ask ingest review" }
 ```
 
 JWT claims: `sub` (user id), `scopes`, `ws` (list of workspace ids), `exp`, `iat`, `jti`.
+
+- The token gets the requested scopes that the user has (`scope` in the response lists them). With
+  no `scope` field it gets all of the user's scopes.
+- A wrong email, a wrong password and an inactive account all return the same
+  `400 {"error": {"code": "invalid_grant", "message": "Incorrect email or password", ...}}`.
+- The claims are a snapshot. Every request re-reads the user: a scope removed since login, or a
+  removed membership, is a 403 before the token expires.
+- Create users with `scripts/create_user.py` ([Local setup](03-local-setup.md#36-daily-commands)).
 
 ## 5.3 `POST /ingest`. Scope: `ingest`
 
@@ -82,6 +90,9 @@ Uploading the same file to the same workspace again returns the existing `docume
 ```
 
 ## 5.4 `POST /ask`. Scope: `ask`
+
+`X-Workspace-Id` is optional here: without it only the public corpus is searched; with it, the
+caller's workspace is searched too (403 if they are not a member).
 
 ```json
 {
@@ -186,8 +197,7 @@ Masks text without any LLM call. It is useful on its own and makes PII handling 
 ```
 
 The response **never** contains the original values. The service doesn't store the request text,
-and the audit log keeps only a hash of it. `start` / `end` are positions in the request text. Until day
-15 the endpoint needs no token.
+and the audit log keeps only a hash of it. `start` / `end` are positions in the request text.
 
 ## 5.7 Health
 

@@ -1,22 +1,34 @@
 """POST /ask through the real app, with the graph wired to fakes."""
 
+from collections.abc import Callable
+from typing import Any
+
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from taxlens.agent.graph import get_graph
 from taxlens.agent.nodes import qa
 from taxlens.agent.prompts import DISCLAIMER, NOT_FOUND, PROMPT_VERSION
+from taxlens.api.routes import ask as ask_route
 from taxlens.llm.providers import ProviderUnavailableError
-from taxlens.main import create_app
+from taxlens.security.auth import create_access_token
+from taxlens.storage.models import PUBLIC_WORKSPACE_ID, User
 from tests.fakes import FakeVectorStore, ScriptedChatModel, corpus_chunks, wire_qa
 
 CITED = "Section 194J requires TDS at 10% on fees for professional services [S1]."
 
 
 @pytest.fixture
-def client() -> TestClient:
+def client(api_app: FastAPI, auth_headers: dict[str, str]) -> TestClient:
+    """Signed in as ``api_user`` (every scope but admin, member of ``ws-a``)."""
     get_graph.cache_clear()
-    return TestClient(create_app())
+    return TestClient(api_app, headers=auth_headers)
+
+
+@pytest.fixture
+def anonymous(api_app: FastAPI) -> TestClient:
+    return TestClient(api_app)
 
 
 @pytest.fixture
@@ -155,3 +167,67 @@ def test_a_caller_request_id_is_kept_only_when_it_looks_like_one(
     assert (got == sent) is kept
     if not kept:
         assert len(got) == 32
+
+
+# ── auth (day 15) ─────────────────────────────────────────────────────
+def test_no_token_is_a_401(anonymous: TestClient) -> None:
+    r = anonymous.post("/ask", json={"question": "TDS rate on professional fees?"})
+    assert r.status_code == 401
+    assert r.json()["error"]["code"] == "unauthorized"
+    assert r.headers["WWW-Authenticate"] == 'Bearer scope="ask"'
+
+
+def test_auth_is_checked_before_the_body(anonymous: TestClient) -> None:
+    r = anonymous.post("/ask", json={"question": "hi"})  # invalid body, but no token first
+    assert r.status_code == 401
+
+
+def test_without_the_ask_scope_it_is_a_403(
+    anonymous: TestClient, make_user: Callable[..., User]
+) -> None:
+    user = make_user(email="redactor@example.com", scopes=["redact"])
+    token = create_access_token(user.id, ["redact"], [])
+    r = anonymous.post(
+        "/ask",
+        json={"question": "TDS rate on professional fees?"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert r.status_code == 403
+    assert r.json()["error"]["message"] == "Missing scope(s): ask"
+
+
+def _capture_workspaces(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    seen: list[list[str]] = []
+
+    def fake_answer(question: str, *, workspace_ids: list[str], **_: Any) -> dict:
+        seen.append(list(workspace_ids))
+        return {"answer": NOT_FOUND, "route": "qa", "citations": []}
+
+    monkeypatch.setattr(ask_route, "answer_question", fake_answer)
+    return seen
+
+
+def test_only_the_public_corpus_without_a_workspace_header(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _capture_workspaces(monkeypatch)
+    assert client.post("/ask", json={"question": "TDS on fees?"}).status_code == 200
+    assert seen == [[PUBLIC_WORKSPACE_ID]]
+
+
+def test_a_members_workspace_is_searched_with_the_public_corpus(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _capture_workspaces(monkeypatch)
+    r = client.post("/ask", json={"question": "TDS on fees?"}, headers={"X-Workspace-Id": "ws-a"})
+    assert r.status_code == 200
+    assert seen == [[PUBLIC_WORKSPACE_ID, "ws-a"]]
+
+
+def test_another_workspace_is_a_403_and_never_searched(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _capture_workspaces(monkeypatch)
+    r = client.post("/ask", json={"question": "TDS on fees?"}, headers={"X-Workspace-Id": "ws-b"})
+    assert r.status_code == 403 and r.json()["error"]["code"] == "forbidden"
+    assert seen == []
