@@ -190,7 +190,16 @@ def get_workspace(x_workspace_id: str = Header(...),
 ```
 
 Also check membership in the repository, not just the token claims, so that removing a member takes
-effect before their token expires. For "Login with Microsoft/Google" later, swap the token issuer
+effect before their token expires.
+
+**As built (day 15):** `get_current_user` returns a `CurrentUser` and re-reads the user on every
+request: deleted or inactive is a 401, and the effective scopes are the token's scopes that the user
+still has, so a revoked scope is a 403 at once. `get_workspace` (and `get_optional_workspace` for
+`/ask`) needs `X-Workspace-Id` in the `ws` claim **and** a membership row. `decode_token` pins the
+algorithm and requires all six claims. With `APP_ENV=prod`, settings refuse a `JWT_SECRET` shorter
+than 32 bytes. Login failures share one `invalid_grant` answer, and an unknown email still costs one
+argon2 check. `tests/unit/test_route_auth.py` fails for any route in the OpenAPI spec, other than
+`/health`, `/ready` and `/auth/token`, that answers without a token. For "Login with Microsoft/Google" later, swap the token issuer
 for Entra ID / Google OIDC and keep the scope checks unchanged.
 
 ## 7.5 Prompt-injection defences

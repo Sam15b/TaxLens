@@ -615,12 +615,21 @@ shows a full `/ask` trace with token counts.
 > injections are refused and suspicious chunks quarantined, and a trace leak test runs in CI. Still
 > to do: the `refused_injection` audit event (day 16), masking `client_doc` text at ingest (with
 > uploads, day 17), and looking at a live Phoenix trace, which needs an LLM key.
+>
+> **Progress (2026-12-02):** Sprint 3 day 15 is done: argon2 passwords, `POST /auth/token` (OAuth2
+> password flow, so Swagger's Authorize button works), JWTs with `sub`/`scopes`/`ws`/`iat`/`exp`/
+> `jti`, and `get_current_user` / `get_workspace` dependencies that re-check the user, their scopes
+> and their memberships in the repository on every request. `/ask` needs `ask` and `/redact` needs
+> `redact`; a test fails for any new route that answers without a token.
+> `scripts/create_user.py` bootstraps an admin, an MCP service user and named workspaces. Still to
+> do: the `login` / `login_failed` audit events (day 16), and scopes on `/ingest`, `/review` and
+> `/documents` when those routes are built.
 
 - [x] `security/pii.py` + `recognizers.py` + tests on synthetic data
 - [ ] Port the SIH Redact rules into `recognizers.py` with their original tests
 - [x] `POST /redact` (auth scope on day 15, audit on day 16)
 - [x] `input_guard` / `output_guard` doing real masking and unmasking + trace leak test
-- [ ] Users / workspaces / memberships in the repository + `/auth/token` + JWT + scopes
+- [x] Users / workspaces / memberships in the repository + `/auth/token` + JWT + scopes
 - [ ] Workspace isolation: Pinecone namespaces + repository scoping + cross-tenant contract tests
 - [ ] `cosmos_repo.py` + `tests/integration/test_repository_contract.py` (SQLite + Cosmos emulator)
 - [ ] `audit_log` table + writer (dependency on every endpoint)

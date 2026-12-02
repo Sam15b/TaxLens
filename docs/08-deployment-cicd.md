@@ -216,7 +216,7 @@ Notes:
 - **Cosmos auth:** the app uses `DefaultAzureCredential` (managed identity). If the SDK gets a 403
   while reading account metadata, also assign the identity a custom role containing only
   `.../readMetadata` at scope `/`.
-- **First admin user:** `DB_BACKEND=cosmos COSMOS_ENDPOINT=... uv run python scripts/create_user.py --admin`
+- **First admin user:** `DB_BACKEND=cosmos COSMOS_ENDPOINT=... uv run python scripts/create_user.py --email you@example.com --admin`
   from your laptop. It authenticates with your `az login`, using the role assigned to `$ME` above.
 - **Scaler auth:** newer Container Apps CLI versions can authenticate KEDA scale rules with a managed
   identity (`--scale-rule-identity`). If yours supports it, use that and delete the `storage-conn`

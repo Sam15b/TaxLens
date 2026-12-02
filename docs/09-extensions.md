@@ -279,13 +279,16 @@ Generic MCP client config (adapt it to your Hermes agent's config format):
       "args": ["--directory", "E:/TaxLens", "run", "python", "-m", "taxlens.mcp_server.server"],
       "env": {
         "TAXLENS_API_URL": "http://localhost:8000",
-        "TAXLENS_SERVICE_TOKEN": "<token from scripts/create_user.py --service>",
+        "TAXLENS_SERVICE_TOKEN": "<POST /auth/token as the user made with scripts/create_user.py --service>",
         "TAXLENS_WORKSPACE_ID": "<workspace uuid>"
       }
     }
   }
 }
 ```
+
+Tokens expire after `JWT_EXPIRE_MINUTES` (60 by default), so a long-running server should log in
+again as the service user rather than rely on one pasted token.
 
 For remote use, run it with `MCP_TRANSPORT=streamable-http` as another Container App behind
 authentication. Never expose an unauthenticated MCP endpoint.

@@ -24,8 +24,10 @@ names, phone numbers) **before** any text reaches an LLM.
 > ([retro](docs/retros/sprint-2.md)). Sprint 3, day 13: PII masking for Indian documents (PAN,
 > Aadhaar, GSTIN, IFSC, bank account, phone, email, names) and `POST /redact`. Day 14:
 > every question is masked before the LLM or a trace sees it (a CI test fails if PII reaches a
-> span), prompt injections are refused, and suspicious chunks are kept out of retrieval; next is
-> auth ([progress](docs/04-build-guide.md#week-3--security-review-redact-docker)).
+> span), prompt injections are refused, and suspicious chunks are kept out of retrieval. Day 15:
+> OAuth2 password login with JWTs, scopes on every route (`ask`, `redact`, ...) and workspace
+> membership checked against the database on each request; next is the audit log
+> ([progress](docs/04-build-guide.md#week-3--security-review-redact-docker)).
 
 ## Why it's interesting
 
