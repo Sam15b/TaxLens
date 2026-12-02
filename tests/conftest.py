@@ -18,7 +18,7 @@ os.environ["JWT_SECRET"] = "test-only-jwt-secret-0123456789abcdef"
 
 from taxlens.api.deps import get_repository  # noqa: E402
 from taxlens.main import create_app  # noqa: E402
-from taxlens.security.auth import hash_password  # noqa: E402
+from taxlens.security.auth import create_access_token, hash_password  # noqa: E402
 from taxlens.storage.base import Repository  # noqa: E402
 from taxlens.storage.models import Membership, Scope, User, Workspace  # noqa: E402
 from taxlens.storage.sqlite_repo import SqliteRepository  # noqa: E402
@@ -90,3 +90,15 @@ def api_app(api_repo: SqliteRepository) -> FastAPI:
     app = create_app()
     app.dependency_overrides[get_repository] = lambda: api_repo
     return app
+
+
+@pytest.fixture
+def api_user(make_user: Callable[..., User]) -> User:
+    """An analyst with every scope except ``admin``, member of workspace ``ws-a``."""
+    return make_user(scopes=["ask", "review", "ingest", "redact"], workspaces=("ws-a",))
+
+
+@pytest.fixture
+def auth_headers(api_user: User) -> dict[str, str]:
+    token = create_access_token(api_user.id, api_user.scopes, ["ws-a"])
+    return {"Authorization": f"Bearer {token}"}

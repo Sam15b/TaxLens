@@ -4,21 +4,31 @@ The request text is never logged, stored or traced, and the response holds types
 only, never an original value.
 """
 
-from fastapi import APIRouter
+from typing import Annotated
 
+from fastapi import APIRouter, Security
+
+from taxlens.api.deps import CurrentUser, get_current_user
 from taxlens.api.schemas import EntityOut, ErrorResponse, RedactRequest, RedactResponse
 from taxlens.security.pii import get_masker
 
 router = APIRouter(tags=["redact"])
 
 
-# TODO(day 15): require the `redact` scope. TODO(day 16): audit event with a hash of the text.
+# TODO(day 16): audit event with a hash of the text.
 @router.post(
     "/redact",
     response_model=RedactResponse,
-    responses={422: {"model": ErrorResponse, "description": "Validation error"}},
+    responses={
+        401: {"model": ErrorResponse, "description": "Missing, invalid or expired token"},
+        403: {"model": ErrorResponse, "description": "No `redact` scope"},
+        422: {"model": ErrorResponse, "description": "Validation error"},
+    },
 )
-def redact(req: RedactRequest) -> RedactResponse:
+def redact(
+    req: RedactRequest,
+    user: Annotated[CurrentUser, Security(get_current_user, scopes=["redact"])],
+) -> RedactResponse:
     result = get_masker().mask(req.text, mode=req.mode)
     return RedactResponse(
         redacted_text=result.text,
