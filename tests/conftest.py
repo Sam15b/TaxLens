@@ -12,6 +12,8 @@ import pytest
 
 # Tests run untraced, even with a PHOENIX_COLLECTOR_ENDPOINT in .env (set before settings load).
 os.environ["PHOENIX_COLLECTOR_ENDPOINT"] = ""
+# A 32+ byte signing key, so PyJWT doesn't warn and no developer secret is used.
+os.environ["JWT_SECRET"] = "test-only-jwt-secret-0123456789abcdef"
 
 from taxlens.storage.base import Repository  # noqa: E402
 from taxlens.storage.sqlite_repo import SqliteRepository  # noqa: E402
