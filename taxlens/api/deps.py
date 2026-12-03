@@ -25,9 +25,12 @@ from fastapi import Depends, Header, Request, Security
 from fastapi.security import OAuth2PasswordBearer, SecurityScopes
 
 from taxlens.api.errors import ApiError
+from taxlens.retrieval.base import VectorStore
 from taxlens.security.audit import AuditRecord, outcome_for, write_audit_event
 from taxlens.security.auth import InvalidTokenError, decode_token
 from taxlens.storage.base import Repository
+from taxlens.storage.blob import BlobStore
+from taxlens.storage.blob import get_blob_store as _configured_blob_store
 from taxlens.storage.factory import get_repository as _configured_repository
 from taxlens.storage.models import AuditAction
 
@@ -48,6 +51,18 @@ NOT_A_MEMBER = "Not a member of this workspace"
 def get_repository() -> Repository:
     """The configured repository. Tests swap it with ``app.dependency_overrides``."""
     return _configured_repository()
+
+
+def get_vector_store() -> VectorStore:
+    """The configured vector store. Tests swap it with ``app.dependency_overrides``."""
+    from taxlens.retrieval.factory import get_vector_store as configured
+
+    return configured()
+
+
+def get_blob_store() -> BlobStore:
+    """The configured blob store. Tests swap it with ``app.dependency_overrides``."""
+    return _configured_blob_store()
 
 
 @dataclass(frozen=True)

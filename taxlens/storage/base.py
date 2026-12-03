@@ -53,6 +53,14 @@ class Repository(Protocol):
 
     def get_workspace(self, workspace_id: str) -> Workspace | None: ...
 
+    def delete_workspace(self, workspace_id: str) -> bool:
+        """Deletes the workspace, its memberships and its documents; never its audit rows.
+
+        Returns True if the workspace existed. Callers delete the documents' chunks and blobs
+        first (``taxlens.storage.purge``): this only removes repository items.
+        """
+        ...
+
     def add_member(self, membership: Membership) -> None:
         """Raises AlreadyExistsError if the user is already a member."""
         ...

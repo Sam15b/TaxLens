@@ -71,17 +71,21 @@ class HybridMemoryStore:
                 self.sparse_vectors.append(s)
         self._dense = self._postings = None
 
-    def delete_document(self, *, document_id: str, workspace_id: str) -> int:
-        keep = [
-            i
-            for i, r in enumerate(self.records)
-            if not (r.workspace_id == workspace_id and r.id.startswith(f"{document_id}#"))
-        ]
+    def _drop(self, doomed: Callable[[ChunkRecord], bool]) -> int:
+        keep = [i for i, r in enumerate(self.records) if not doomed(r)]
         deleted = len(self.records) - len(keep)
         self.records = [self.records[i] for i in keep]
         self.sparse_vectors = [self.sparse_vectors[i] for i in keep]
         self._dense = self._postings = None
         return deleted
+
+    def delete_document(self, *, document_id: str, workspace_id: str) -> int:
+        return self._drop(
+            lambda r: r.workspace_id == workspace_id and r.id.startswith(f"{document_id}#")
+        )
+
+    def delete_namespace(self, workspace_id: str) -> None:
+        self._drop(lambda r: r.workspace_id == workspace_id)
 
     def count(self, workspace_id: str) -> int:
         return sum(r.workspace_id == workspace_id for r in self.records)

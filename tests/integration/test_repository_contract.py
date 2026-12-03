@@ -173,6 +173,25 @@ def test_audit_event_ids_are_unique(repo: Repository) -> None:
         repo.append_audit(event)
 
 
+def test_delete_workspace_keeps_its_audit_rows(repo: Repository) -> None:
+    user = User(email="a@example.com", password_hash="h")
+    repo.create_user(user)
+    ws_a, ws_b = make_workspace(repo, "A"), make_workspace(repo, "B")
+    repo.add_member(Membership(user_id=user.id, workspace_id=ws_a.id))
+    repo.add_member(Membership(user_id=user.id, workspace_id=ws_b.id))
+    doc_a, doc_b = make_document(repo, ws_a), make_document(repo, ws_b)
+    repo.append_audit(AuditEvent(workspace_id=ws_a.id, action="ingest", resource_id=doc_a.id))
+
+    assert repo.delete_workspace(ws_a.id) is True
+
+    assert repo.get_workspace(ws_a.id) is None
+    assert repo.get_document(ws_a.id, doc_a.id) is None
+    assert [m.workspace_id for m in repo.memberships_for(user.id)] == [ws_b.id]
+    assert [e.resource_id for e in repo.list_audit(ws_a.id)] == [doc_a.id]
+    assert repo.get_document(ws_b.id, doc_b.id) == doc_b
+    assert repo.delete_workspace(ws_a.id) is False
+
+
 def test_repository_exposes_no_audit_mutation(repo: Repository) -> None:
     for name in ("update_audit", "delete_audit", "clear_audit"):
         assert not hasattr(repo, name)

@@ -89,6 +89,16 @@ Uploading the same file to the same workspace again returns the existing `docume
 }
 ```
 
+### `DELETE /documents/{document_id}`
+
+Scope `ingest`, and `X-Workspace-Id` is required. `204 No Content` once the document is gone from
+all three places, in this order: its chunks (by the id prefix `{document_id}#`, in this
+workspace's namespace only), its blob, then its repository item. If a step fails, the item is
+still there and the delete can be retried. A document that isn't in this workspace, including one
+in someone else's, is a 404. The deletion is audited as `delete_document` with the document id;
+audit rows themselves are never deleted. (Blob storage arrives with uploads on day 17; until then
+there are no blobs to delete.)
+
 ## 5.4 `POST /ask`. Scope: `ask`
 
 `X-Workspace-Id` is optional here: without it only the public corpus is searched; with it, the
