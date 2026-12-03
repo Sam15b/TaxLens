@@ -3,6 +3,9 @@
 Form-encoded, so the Swagger "Authorize" button works. A wrong email, a wrong password and an
 inactive account all get the same 400 ``invalid_grant`` response, and an unknown email still pays
 for one hash check, so neither the body nor the timing tells which accounts exist.
+
+Every attempt is audited under ``_system``: ``login`` with the user id, or ``login_failed`` (with
+the user id when the email belongs to an account, so repeated failures on one account show up).
 """
 
 from typing import Annotated
@@ -10,10 +13,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from fastapi.security import OAuth2PasswordRequestForm
 
-from taxlens.api.deps import get_repository
+from taxlens.api.deps import audit_event, get_repository
 from taxlens.api.errors import ApiError
 from taxlens.api.schemas import ErrorResponse, TokenResponse
 from taxlens.config import settings
+from taxlens.security.audit import AuditRecord
 from taxlens.security.auth import burn_password_check, create_access_token, verify_password
 from taxlens.storage.base import Repository
 
@@ -22,17 +26,19 @@ router = APIRouter(tags=["auth"])
 INVALID_GRANT = "Incorrect email or password"
 
 
-# TODO(day 16): audit "login" / "login_failed" events.
 @router.post(
     "/auth/token",
     response_model=TokenResponse,
     responses={400: {"model": ErrorResponse, "description": "Wrong credentials"}},
 )
 def login(
+    audit: Annotated[AuditRecord, Depends(audit_event("login", failure_action="login_failed"))],
     form: Annotated[OAuth2PasswordRequestForm, Depends()],
     repo: Annotated[Repository, Depends(get_repository)],
 ) -> TokenResponse:
     user = repo.get_user_by_email(form.username)
+    if user is not None:
+        audit.user_id = user.id
     if user is None:
         burn_password_check()
         raise ApiError(400, "invalid_grant", INVALID_GRANT)

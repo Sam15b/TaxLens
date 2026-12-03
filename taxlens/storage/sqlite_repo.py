@@ -113,6 +113,15 @@ class SqliteRepository:
         row = self._one(sa.select(workspaces).where(workspaces.c.id == workspace_id))
         return Workspace.model_validate(row) if row else None
 
+    def delete_workspace(self, workspace_id: str) -> bool:
+        # Explicit deletes rather than relying on ON DELETE CASCADE: the contract is the same in
+        # Cosmos DB, which has none. audit_log has no foreign key, so its rows stay.
+        with self.engine.begin() as conn:
+            conn.execute(documents.delete().where(documents.c.workspace_id == workspace_id))
+            conn.execute(memberships.delete().where(memberships.c.workspace_id == workspace_id))
+            result = conn.execute(workspaces.delete().where(workspaces.c.id == workspace_id))
+        return result.rowcount > 0
+
     def add_member(self, membership: Membership) -> None:
         self._insert(memberships, membership, f"membership {membership.id}")
 

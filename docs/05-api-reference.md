@@ -89,10 +89,22 @@ Uploading the same file to the same workspace again returns the existing `docume
 }
 ```
 
+### `DELETE /documents/{document_id}`
+
+Scope `ingest`, and `X-Workspace-Id` is required. `204 No Content` once the document is gone from
+all three places, in this order: its chunks (by the id prefix `{document_id}#`, in this
+workspace's namespace only), its blob, then its repository item. If a step fails, the item is
+still there and the delete can be retried. A document that isn't in this workspace, including one
+in someone else's, is a 404. The deletion is audited as `delete_document` with the document id;
+audit rows themselves are never deleted. (Blob storage arrives with uploads on day 17; until then
+there are no blobs to delete.)
+
 ## 5.4 `POST /ask`. Scope: `ask`
 
 `X-Workspace-Id` is optional here: without it only the public corpus is searched; with it, the
-caller's workspace is searched too (403 if they are not a member).
+caller's workspace is searched too (403 if they are not a member). Retrieval reaches exactly those
+namespaces (`ws-<id>` and `public`), and each citation's `workspace_id` says which one the source
+came from.
 
 ```json
 {
@@ -121,7 +133,8 @@ caller's workspace is searched too (403 if they are not a member).
       "section": "194J",
       "page": 412,
       "issued_on": null,
-      "source_url": "https://..."
+      "source_url": "https://...",
+      "workspace_id": "public"
     }
   ],
   "found": true,
@@ -249,3 +262,39 @@ class RedactRequest(BaseModel):
     text: str = Field(max_length=100_000)
     mode: Literal["placeholder", "mask", "remove"] = "placeholder"
 ```
+
+## 5.9 `GET /admin/audit`. Scope: `admin`
+
+`GET /admin/audit?workspace_id=<id>&limit=100` lists one workspace's audit log, newest first
+(`limit` 1–500). No membership is needed: this is the one deliberate cross-tenant read, one
+partition per call. `workspace_id=_system` lists logins, failed logins and redactions. A user
+without the `admin` scope gets 403, and reading is itself audited as `read_audit`.
+
+```json
+{
+  "workspace_id": "3f0c...",
+  "events": [
+    {
+      "id": "9b1e...",
+      "at": "2026-12-03T09:15:03Z",
+      "workspace_id": "3f0c...",
+      "user_id": "c2d4...",
+      "action": "ask",
+      "outcome": "ok",
+      "resource_id": null,
+      "request_hash": "5d41...",
+      "route": "qa",
+      "model": "gemini-2.5-flash",
+      "prompt_version": "qa-v1",
+      "prompt_tokens": 1840,
+      "completion_tokens": 212,
+      "latency_ms": 2310,
+      "trace_id": "a3c1...",
+      "pii_entity_counts": { "IN_PAN": 1 }
+    }
+  ]
+}
+```
+
+Rows never hold request text: `request_hash` is the sha256 of the masked text. See
+[Security § 7.6](07-security-compliance.md#76-audit-log).

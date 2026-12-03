@@ -12,6 +12,7 @@ from taxlens.agent.nodes import qa
 from taxlens.agent.prompts import DISCLAIMER, NOT_FOUND, PROMPT_VERSION
 from taxlens.api.routes import ask as ask_route
 from taxlens.llm.providers import ProviderUnavailableError
+from taxlens.retrieval.base import ChunkRecord
 from taxlens.security.auth import create_access_token
 from taxlens.storage.models import PUBLIC_WORKSPACE_ID, User
 from tests.fakes import FakeVectorStore, ScriptedChatModel, corpus_chunks, wire_qa
@@ -60,6 +61,7 @@ def test_ask_returns_a_cited_answer(
         "page": 10,
         "issued_on": None,
         "source_url": "https://example.gov.in/ita-1961.pdf",
+        "workspace_id": "public",
     }
 
 
@@ -221,7 +223,7 @@ def test_a_members_workspace_is_searched_with_the_public_corpus(
     seen = _capture_workspaces(monkeypatch)
     r = client.post("/ask", json={"question": "TDS on fees?"}, headers={"X-Workspace-Id": "ws-a"})
     assert r.status_code == 200
-    assert seen == [[PUBLIC_WORKSPACE_ID, "ws-a"]]
+    assert seen == [["ws-a", PUBLIC_WORKSPACE_ID]]
 
 
 def test_another_workspace_is_a_403_and_never_searched(
@@ -231,3 +233,44 @@ def test_another_workspace_is_a_403_and_never_searched(
     r = client.post("/ask", json={"question": "TDS on fees?"}, headers={"X-Workspace-Id": "ws-b"})
     assert r.status_code == 403 and r.json()["error"]["code"] == "forbidden"
     assert seen == []
+
+
+# ── workspace + public retrieval, end to end on FakeVectorStore ───────────
+def _client_chunk(workspace_id: str, text: str) -> ChunkRecord:
+    return ChunkRecord(
+        id=f"engagement-{workspace_id}#00000",
+        workspace_id=workspace_id,
+        document_id=f"engagement-{workspace_id}",
+        content=text,
+        embedding=[1.0, 0.0],  # the same vector as 194J: every "fee" question finds it
+        doc_type="client_doc",
+        title=f"Engagement letter ({workspace_id})",
+    )
+
+
+def test_a_workspace_question_cites_the_client_doc_and_the_public_corpus(
+    client: TestClient, store: FakeVectorStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.upsert([_client_chunk("ws-a", "Client A pays Rs. 5 lakh in professional fees.")])
+    store.upsert([_client_chunk("ws-b", "Client B secret: fees of Rs. 9 crore.")])
+    llm = ScriptedChatModel("TDS at 10% applies [S1][S2].")
+    wire_qa(monkeypatch, store, llm)
+    r = client.post(
+        "/ask", json={"question": "TDS on our fees?"}, headers={"X-Workspace-Id": "ws-a"}
+    )
+    assert r.status_code == 200
+    by_ws = {c["workspace_id"]: c["chunk_id"] for c in r.json()["citations"]}
+    assert by_ws == {"ws-a": "engagement-ws-a#00000", "public": "ita-1961#00000"}
+    prompt = str(llm.prompts[0])
+    assert "Client A" in prompt and "Client B" not in prompt
+
+
+def test_without_a_header_a_client_doc_is_never_retrieved(
+    client: TestClient, store: FakeVectorStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.upsert([_client_chunk("ws-a", "Client A pays Rs. 5 lakh in professional fees.")])
+    llm = ScriptedChatModel(CITED)
+    wire_qa(monkeypatch, store, llm)
+    r = client.post("/ask", json={"question": "TDS on our fees?"})
+    assert {c["workspace_id"] for c in r.json()["citations"]} == {"public"}
+    assert "Client A" not in str(llm.prompts[0])

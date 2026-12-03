@@ -106,3 +106,9 @@ def test_dump_and_load_round_trip_without_re_encoding(store: HybridMemoryStore) 
     copy.load(rows)
     assert search(copy, q="premia")[0] == "dated"
     assert copy.records[-1].issued_on == date(2025, 1, 2)
+
+
+def test_delete_namespace_removes_one_workspace(store: HybridMemoryStore) -> None:
+    store.delete_namespace("w1")
+    assert store.count("w1") == 0 and store.count("public") == 2
+    assert search(store, "gst", ws=["w1"]) == []

@@ -83,5 +83,9 @@ class InMemoryStore:
             self._norms.pop(i, None)
         return len(doomed)
 
+    def delete_namespace(self, workspace_id: str) -> None:
+        for i in self.by_workspace.pop(workspace_id, {}):
+            self._norms.pop(i, None)
+
     def count(self, workspace_id: str) -> int:
         return len(self.by_workspace.get(workspace_id, {}))

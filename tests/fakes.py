@@ -11,6 +11,19 @@ from taxlens.retrieval.memory_store import InMemoryStore
 FakeVectorStore = InMemoryStore
 
 
+class FakeBlobStore:
+    """Blob paths in a set: ``delete`` removes one and says whether it was there."""
+
+    def __init__(self, *paths: str) -> None:
+        self.paths = set(paths)
+
+    def delete(self, path: str) -> bool:
+        if path in self.paths:
+            self.paths.remove(path)
+            return True
+        return False
+
+
 class ScriptedChatModel:
     """Replies with the given strings in order and records every prompt it was sent."""
 

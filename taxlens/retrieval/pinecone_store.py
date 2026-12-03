@@ -42,14 +42,24 @@ def scale(dense: Sequence[float], sparse: Sparse, alpha: float) -> tuple[list[fl
     )
 
 
-def _hit(match: Any, score: float) -> SearchHit:
-    meta = dict(match.metadata or {})
+Match = tuple[str, Any]  # (workspace id of the namespace it came from, Pinecone match)
+
+
+def _key(workspace_id: str, match: Any) -> str:
+    """Pool key: chunk ids are unique within a namespace, not across them."""
+    return f"{workspace_id}/{match.id}"
+
+
+def _hit(workspace_id: str, match: Any, score: float) -> SearchHit:
+    meta = from_metadata(dict(match.metadata or {}))
+    # The namespace that answered is the authority on the workspace, not the stored metadata.
+    meta["workspace_id"] = workspace_id
     return SearchHit(
         chunk_id=match.id,
         document_id=str(meta.get("document_id", match.id.split("#")[0])),
-        content=str(meta.get("text", "")),
+        content=str((match.metadata or {}).get("text", "")),
         score=score,
-        metadata=from_metadata(meta),
+        metadata=meta,
     )
 
 
@@ -129,38 +139,39 @@ class PineconeStore:
             return []
         dense, sparse = scale(query_vector, self.sparse([query_text])[0], self.alpha)
         flt = to_pinecone_filter(filters)
-        namespaces = [namespace_for(w) for w in dict.fromkeys(workspace_ids)]
+        workspaces = list(dict.fromkeys(workspace_ids))
 
-        main = self._query(namespaces, dense, sparse, flt, top_k=max(3 * k, 20))
-        rankings = [[m.id for m in main]]
-        pool = {m.id: m for m in main}
+        main = self._query(workspaces, dense, sparse, flt, top_k=max(3 * k, 20))
+        rankings = [[_key(*wm) for wm in main]]
+        pool = {_key(*wm): wm for wm in main}
         refs = section_refs_in(query_text) if self.section_boost else []
         if refs and not (filters and filters.sections):
             boosted = self._query(
-                namespaces, dense, sparse, {**flt, "section": {"$in": refs}}, top_k=BOOST_TOP_K
+                workspaces, dense, sparse, {**flt, "section": {"$in": refs}}, top_k=BOOST_TOP_K
             )
-            rankings.append([m.id for m in boosted])
-            pool.update({m.id: m for m in boosted})
-        return [_hit(pool[i], score) for i, score in rrf_fuse(*rankings)[:k]]
+            rankings.append([_key(*wm) for wm in boosted])
+            pool.update({_key(*wm): wm for wm in boosted})
+        return [_hit(*pool[key], score) for key, score in rrf_fuse(*rankings)[:k]]
 
     def _query(
         self,
-        namespaces: Sequence[str],
+        workspace_ids: Sequence[str],
         dense: list[float],
         sparse: Sparse,
         flt: dict[str, Any],
         top_k: int,
-    ) -> list[Any]:
-        """Query each namespace and merge by score (scores are comparable within one index)."""
-        matches: list[Any] = []
-        for ns in namespaces:
+    ) -> list[Match]:
+        """Query each workspace's namespace and merge by score (scores are comparable within one
+        index). Each match keeps the workspace whose namespace returned it."""
+        matches: list[Match] = []
+        for ws in workspace_ids:
             res = self.index.query(
-                namespace=ns,
+                namespace=namespace_for(ws),
                 vector=dense,
                 sparse_vector=sparse if sparse["indices"] else None,
                 top_k=top_k,
                 filter=flt or None,
                 include_metadata=True,
             )
-            matches.extend(res.matches)
-        return sorted(matches, key=lambda m: m.score, reverse=True)[:top_k]
+            matches.extend((ws, m) for m in res.matches)
+        return sorted(matches, key=lambda wm: wm[1].score, reverse=True)[:top_k]

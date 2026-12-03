@@ -23,6 +23,7 @@ class Citation(TypedDict):
     page: int | None
     issued_on: str | None  # ISO date
     source_url: str | None
+    workspace_id: str  # where the source came from: "public" or the client's workspace
 
 
 class TaxLensState(TypedDict, total=False):
@@ -45,3 +46,6 @@ class TaxLensState(TypedDict, total=False):
     attempts: int
     error: str | None
     disclaimer: str
+    pii_entity_counts: dict[str, int]  # set by input_guard: types and counts only, for the audit
+    prompt_tokens: int  # summed over answer attempts, for the audit row
+    completion_tokens: int

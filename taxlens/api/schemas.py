@@ -1,6 +1,6 @@
 """Request and response models (docs/05-api-reference.md § 5.8)."""
 
-from datetime import date
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -35,6 +35,8 @@ class CitationOut(BaseModel):
     page: int | None = None
     issued_on: date | None = None
     source_url: str | None = None
+    workspace_id: str = "public"
+    """Where the source came from: ``public`` or the caller's own workspace."""
 
 
 class SlabRowOut(BaseModel):
@@ -99,6 +101,32 @@ class TokenResponse(BaseModel):
     token_type: Literal["bearer"] = "bearer"  # noqa: S105 - the OAuth2 token type, not a secret
     expires_in: int  # seconds
     scope: str  # space-separated
+
+
+class AuditEventOut(BaseModel):
+    """One audit row: hashes, counts and timings, never request text."""
+
+    id: str
+    at: datetime
+    workspace_id: str
+    user_id: str | None = None
+    action: str
+    outcome: str
+    resource_id: str | None = None
+    request_hash: str | None = None
+    route: str | None = None
+    model: str | None = None
+    prompt_version: str | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    latency_ms: int | None = None
+    trace_id: str | None = None
+    pii_entity_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class AuditListResponse(BaseModel):
+    workspace_id: str
+    events: list[AuditEventOut]  # newest first
 
 
 class ErrorBody(BaseModel):

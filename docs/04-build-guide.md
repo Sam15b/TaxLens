@@ -624,15 +624,24 @@ shows a full `/ask` trace with token counts.
 > `scripts/create_user.py` bootstraps an admin, an MCP service user and named workspaces. Still to
 > do: the `login` / `login_failed` audit events (day 16), and scopes on `/ingest`, `/review` and
 > `/documents` when those routes are built.
+>
+> **Progress (2026-12-03):** Sprint 3 day 16 is done: `/ask` searches the caller's workspace plus
+> the public corpus and nothing else, with each citation naming its workspace. An audit dependency
+> writes exactly one row per call (403s and 422s included), with the sha256 of the masked text,
+> PII counts, model, tokens, latency and trace id, plus `login` / `login_failed` /
+> `refused_injection` events. `GET /admin/audit` (admin scope) reads one workspace's log, and
+> `DELETE /documents/{id}` removes chunks, blob and item. A cross-tenant test per isolation layer
+> fails when that layer is broken. Still to do: blob storage (stubbed until day 17), and the
+> Pinecone isolation tests need `PINECONE_API_KEY`.
 
 - [x] `security/pii.py` + `recognizers.py` + tests on synthetic data
 - [ ] Port the SIH Redact rules into `recognizers.py` with their original tests
 - [x] `POST /redact` (auth scope on day 15, audit on day 16)
 - [x] `input_guard` / `output_guard` doing real masking and unmasking + trace leak test
 - [x] Users / workspaces / memberships in the repository + `/auth/token` + JWT + scopes
-- [ ] Workspace isolation: Pinecone namespaces + repository scoping + cross-tenant contract tests
+- [x] Workspace isolation: Pinecone namespaces + repository scoping + cross-tenant contract tests
 - [ ] `cosmos_repo.py` + `tests/integration/test_repository_contract.py` (SQLite + Cosmos emulator)
-- [ ] `audit_log` table + writer (dependency on every endpoint)
+- [x] `audit_log` table + writer (dependency on every endpoint)
 - [x] `security/injection.py` + flagging chunks at ingest + refusal in `input_guard`
 - [ ] `POST /ingest` (Blob + queue) and the worker in `--loop` mode
 - [ ] `POST /review`

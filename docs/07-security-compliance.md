@@ -136,6 +136,16 @@ class CosmosRepository:
 - Call `repo.get_document("B", A_doc_id)`, and expect `None` in both SQLite and Cosmos.
 - Deleting workspace A removes namespace `ws-A`, A's blobs, and A's document items. Audit items stay.
 
+**As built (day 16):** `tests/integration/test_isolation.py` has one test per layer, plus one for a
+member removed while their token is still valid. Each was seen to fail with its layer broken: the
+membership check skipped, the store searching every workspace, `get_document` without its
+`workspace_id` condition, and the purge skipping the namespace. The repository and API tests run
+unmarked; the Pinecone variants are marked `integration`. `/ask` searches exactly
+`[workspace, "public"]` (`qa.search_workspaces`), and each citation carries the `workspace_id` of
+the namespace that returned it. `DELETE /documents/{id}` and `purge_workspace` live in
+`taxlens/storage/purge.py`: chunks first, then blobs, then repository items, so a failure part-way
+leaves the item and can be retried.
+
 ## 7.4 Authentication and authorisation
 
 ```python
@@ -207,7 +217,7 @@ for Entra ID / Google OIDC and keep the scope checks unchanged.
 | Layer | What |
 |-------|------|
 | Ingestion scan | `injection.score()` on each chunk with its title and heading. Chunks above 0.8 are stored with `suspicious = true`, counted in `suspicious_chunks` on the document, and excluded from retrieval by default |
-| Input scan | Same scorer on the original question. Above the threshold → `route = "refuse"` before any LLM call (`/ask` and `/review`); the audit event arrives on day 16 |
+| Input scan | Same scorer on the original question. Above the threshold → `route = "refuse"` before any LLM call (`/ask` and `/review`), audited as `refused_injection` |
 | Prompt structure | Sources go inside `<source>` tags, the system prompt says they are data, and the user question comes after the sources |
 | Least privilege | The LLM has no tools that write, send or fetch URLs. The calculator is pure. Review can only read the current document |
 | Output validation | Citation validation; the answer must not contain the system prompt (canary string check); placeholders must be unchanged (the canary check is not built yet) |
@@ -257,6 +267,26 @@ Append-only, enforced below the application code in both backends:
 
 Write it with `repo.append_audit(...)` from a FastAPI dependency or middleware, so no endpoint can skip it. Add
 `GET /admin/audit?workspace_id=...` (admin scope) for review.
+
+**As built (day 16):** every route except `/health` and `/ready` takes
+`Depends(audit_event("<action>"))` as its first dependency (`taxlens/api/deps.py`). It yields an
+`AuditRecord` that the route fills in, and writes it once the request is over, so one call is
+exactly one row, whatever happened:
+
+- **Failures are rows too.** The dependency is entered before the auth dependencies, so their 403s
+  (missing scope, not a member) and 422s are thrown into it and recorded as `refused`; 404 is
+  `not_found`, anything else `error`. Only a 401 is not recorded: an unauthenticated caller has
+  no identity to attribute.
+- **Partition.** The workspace the route confirmed; for a refused `X-Workspace-Id`, that
+  workspace if it exists, so the attempt shows in the tenant's own history; otherwise `_system`,
+  which also holds `login`, `login_failed` and `redact`. Ids starting with `_` can't be created,
+  so a made-up header never opens a partition.
+- **Content.** `request_hash` is the sha256 of the masked question (or of the redacted text);
+  `pii_entity_counts` comes from the input guard. `prompt_tokens` / `completion_tokens` are summed
+  over the answer attempts (the router's call is not counted). Without tracing, `trace_id` holds
+  the request id. `login_failed` keeps the user id when the email belongs to an account.
+- **Best effort.** A failed write is logged, not raised. A test calls every route in the OpenAPI
+  spec and fails unless it writes exactly one row.
 
 ## 7.7 Secrets and configuration
 

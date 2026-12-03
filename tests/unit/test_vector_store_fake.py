@@ -86,3 +86,9 @@ def test_delete_document_removes_its_chunks_only(vector_store: FakeVectorStore) 
     assert vector_store.delete_document(document_id="a", workspace_id="public") == 2
     assert vector_store.delete_document(document_id="a", workspace_id="ws-x") == 0
     assert list(vector_store.by_workspace["public"]) == ["ab#00000"]
+
+
+def test_delete_namespace_removes_one_workspace(vector_store: FakeVectorStore) -> None:
+    vector_store.upsert([record("a", 0, "ws-x", [1.0]), record("a", 0, "public", [1.0])])
+    vector_store.delete_namespace("ws-x")
+    assert vector_store.count("ws-x") == 0 and vector_store.count("public") == 1

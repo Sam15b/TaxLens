@@ -7,21 +7,32 @@ Usage in a route::
 
 Giving both the same scopes lets FastAPI run ``get_current_user`` once per request.
 
+Every route except the probes also takes an audit record as its **first** dependency, so the audit
+row also records the 403s that the auth dependencies raise after it (docs/07 § 7.6)::
+
+    audit: Annotated[AuditRecord, Depends(audit_event("ask"))]
+
 A JWT is a snapshot taken at login, so every request also checks the repository: a deleted or
 deactivated user gets 401, a scope taken away gets 403, and so does a removed membership, even
 while the token is still unexpired.
 """
 
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Annotated
 
-from fastapi import Depends, Header, Security
+from fastapi import Depends, Header, Request, Security
 from fastapi.security import OAuth2PasswordBearer, SecurityScopes
 
 from taxlens.api.errors import ApiError
+from taxlens.retrieval.base import VectorStore
+from taxlens.security.audit import AuditRecord, outcome_for, write_audit_event
 from taxlens.security.auth import InvalidTokenError, decode_token
 from taxlens.storage.base import Repository
+from taxlens.storage.blob import BlobStore
+from taxlens.storage.blob import get_blob_store as _configured_blob_store
 from taxlens.storage.factory import get_repository as _configured_repository
+from taxlens.storage.models import AuditAction
 
 SCOPES = {
     "ask": "Ask questions",
@@ -42,6 +53,18 @@ def get_repository() -> Repository:
     return _configured_repository()
 
 
+def get_vector_store() -> VectorStore:
+    """The configured vector store. Tests swap it with ``app.dependency_overrides``."""
+    from taxlens.retrieval.factory import get_vector_store as configured
+
+    return configured()
+
+
+def get_blob_store() -> BlobStore:
+    """The configured blob store. Tests swap it with ``app.dependency_overrides``."""
+    return _configured_blob_store()
+
+
 @dataclass(frozen=True)
 class CurrentUser:
     id: str
@@ -55,6 +78,7 @@ class CurrentUser:
 
 def get_current_user(
     security_scopes: SecurityScopes,
+    request: Request,
     token: Annotated[str | None, Depends(oauth2_scheme)],
     repo: Annotated[Repository, Depends(get_repository)],
 ) -> CurrentUser:
@@ -72,6 +96,7 @@ def get_current_user(
     user = repo.get_user(claims["sub"])
     if user is None or not user.is_active:
         raise ApiError(401, "invalid_token", "Invalid or expired token", headers)
+    request.state.user_id = user.id  # for the audit row, even if a scope check fails below
 
     scopes = frozenset(claims["scopes"]) & frozenset(user.scopes)
     missing = sorted(set(security_scopes.scopes) - scopes)
@@ -111,3 +136,42 @@ def get_optional_workspace(
 ) -> str | None:
     """Like ``get_workspace``, for routes where the header may be left out."""
     return None if x_workspace_id is None else _require_member(x_workspace_id, user, repo)
+
+
+def audit_event(
+    action: AuditAction, *, failure_action: AuditAction | None = None
+) -> Callable[..., Iterator[AuditRecord]]:
+    """A dependency that yields an ``AuditRecord`` for ``action`` and appends it to the audit log
+    when the request is over: exactly one row per call, failed calls included.
+
+    A request that fails is recorded with ``outcome`` ``refused`` (4xx), ``not_found`` (404) or
+    ``error``, and as ``failure_action`` if given (``login`` → ``login_failed``). A 401 is not
+    recorded: the caller never proved who they are, so there is no one to attribute it to.
+    """
+
+    def dependency(
+        request: Request, repo: Annotated[Repository, Depends(get_repository)]
+    ) -> Iterator[AuditRecord]:
+        record = AuditRecord(action=action)
+
+        def write() -> None:
+            write_audit_event(
+                repo,
+                record,
+                claimed_workspace=request.headers.get("x-workspace-id"),
+                user_id=getattr(request.state, "user_id", None),
+                request_id=getattr(request.state, "request_id", None),
+            )
+
+        try:
+            yield record
+        except Exception as exc:
+            if getattr(exc, "status_code", None) != 401:
+                record.outcome = outcome_for(exc)
+                record.action = failure_action or action
+                write()
+            raise
+        write()
+
+    dependency.__name__ = f"audit_{action}"
+    return dependency
