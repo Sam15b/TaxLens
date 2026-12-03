@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from taxlens import __version__
 from taxlens.api.errors import install_error_handlers
 from taxlens.api.middleware import RequestIdMiddleware
-from taxlens.api.routes import ask, auth, health, redact
+from taxlens.api.routes import admin, ask, auth, health, redact
 from taxlens.logging_config import configure_logging
 from taxlens.observability.tracing import setup_tracing
 
@@ -30,6 +30,7 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(ask.router)
     app.include_router(redact.router)
+    app.include_router(admin.router)
     # Week 3: ingest, review routers
     return app
 
