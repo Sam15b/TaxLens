@@ -35,6 +35,8 @@ class CitationOut(BaseModel):
     page: int | None = None
     issued_on: date | None = None
     source_url: str | None = None
+    workspace_id: str = "public"
+    """Where the source came from: ``public`` or the caller's own workspace."""
 
 
 class SlabRowOut(BaseModel):

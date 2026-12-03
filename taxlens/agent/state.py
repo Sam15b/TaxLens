@@ -23,6 +23,7 @@ class Citation(TypedDict):
     page: int | None
     issued_on: str | None  # ISO date
     source_url: str | None
+    workspace_id: str  # where the source came from: "public" or the client's workspace
 
 
 class TaxLensState(TypedDict, total=False):

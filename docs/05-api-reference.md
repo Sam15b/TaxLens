@@ -92,7 +92,9 @@ Uploading the same file to the same workspace again returns the existing `docume
 ## 5.4 `POST /ask`. Scope: `ask`
 
 `X-Workspace-Id` is optional here: without it only the public corpus is searched; with it, the
-caller's workspace is searched too (403 if they are not a member).
+caller's workspace is searched too (403 if they are not a member). Retrieval reaches exactly those
+namespaces (`ws-<id>` and `public`), and each citation's `workspace_id` says which one the source
+came from.
 
 ```json
 {
@@ -121,7 +123,8 @@ caller's workspace is searched too (403 if they are not a member).
       "section": "194J",
       "page": 412,
       "issued_on": null,
-      "source_url": "https://..."
+      "source_url": "https://...",
+      "workspace_id": "public"
     }
   ],
   "found": true,

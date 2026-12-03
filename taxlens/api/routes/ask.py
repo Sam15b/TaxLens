@@ -1,7 +1,8 @@
 """``POST /ask``: a cited answer from the indexed corpus (docs/05-api-reference.md § 5.4).
 
 Needs the ``ask`` scope. The public corpus is always searched; with an ``X-Workspace-Id`` header
-the caller's workspace is searched too, after checking that they are a member of it.
+the caller's workspace is searched too, after checking that they are a member of it. No other
+namespace is ever queried, and each citation says which workspace its source came from.
 """
 
 from typing import Annotated, Any
@@ -10,6 +11,7 @@ from fastapi import APIRouter, Security
 
 from taxlens.agent.citations import is_not_found
 from taxlens.agent.graph import answer_question
+from taxlens.agent.nodes.qa import search_workspaces
 from taxlens.agent.prompts import PROMPT_VERSION
 from taxlens.api.deps import CurrentUser, get_current_user, get_optional_workspace
 from taxlens.api.middleware import current_request_id
@@ -22,7 +24,6 @@ from taxlens.api.schemas import (
 )
 from taxlens.llm.providers import model_name
 from taxlens.observability.tracing import current_trace_id, request_span
-from taxlens.storage.models import PUBLIC_WORKSPACE_ID
 
 router = APIRouter(tags=["ask"])
 
@@ -64,9 +65,7 @@ def ask(
     user: Annotated[CurrentUser, Security(get_current_user, scopes=["ask"])],
     workspace_id: Annotated[str | None, Security(get_optional_workspace, scopes=["ask"])],
 ) -> AskResponse:
-    workspace_ids = [PUBLIC_WORKSPACE_ID]
-    if workspace_id is not None and workspace_id != PUBLIC_WORKSPACE_ID:
-        workspace_ids.append(workspace_id)
+    workspace_ids = search_workspaces(workspace_id)
     with request_span(
         "ask", prompt_version=PROMPT_VERSION, request_id=current_request_id() or ""
     ) as span:

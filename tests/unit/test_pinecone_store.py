@@ -211,3 +211,20 @@ def test_from_settings_needs_an_api_key(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(ps.settings, "pinecone_api_key", None)
     with pytest.raises(RuntimeError, match="PINECONE_API_KEY"):
         ps.PineconeStore.from_settings()
+
+
+def test_each_hit_names_the_workspace_whose_namespace_returned_it(
+    store: ps.PineconeStore,
+) -> None:
+    idx = fake(store)
+    # The same chunk id in two namespaces is two different chunks, not one.
+    idx.results[("public", False)] = [("d#00000", 0.9)]
+    idx.results[("ws-w1", False)] = [("d#00000", 0.8)]
+    hits = store.hybrid_search(
+        query_text="q", query_vector=[1.0], workspace_ids=["w1", "public"], k=5
+    )
+    assert [(h.chunk_id, h.metadata["workspace_id"]) for h in hits] == [
+        ("d#00000", "public"),
+        ("d#00000", "w1"),
+    ]
+    assert [q["namespace"] for q in idx.queries] == ["ws-w1", "public"]
