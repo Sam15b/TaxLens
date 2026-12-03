@@ -8,6 +8,7 @@ output stays masked.
 """
 
 import logging
+from collections import Counter
 from typing import Any
 
 from taxlens.agent.nodes.qa import citation_for
@@ -30,9 +31,13 @@ def input_guard(state: TaxLensState) -> dict[str, Any]:
     risk = injection.score(pii.question)
     masked = get_masker().mask(strip_invisible(pii.question))
     pii.mapping.update(masked.mapping)
-    out = {"masked_question": masked.text, "attempts": state.get("attempts", 0)}
+    out = {
+        "masked_question": masked.text,
+        "attempts": state.get("attempts", 0),
+        "pii_entity_counts": dict(Counter(e.type for e in masked.entities)),
+    }
     if risk > injection.THRESHOLD:
-        # TODO(day 16): audit event `refused_injection`
+        # The API records this as a `refused_injection` audit event (see routes/ask.py).
         log.warning("refused a question: injection score %.1f", risk)
         out |= {"route": "refuse", "route_reason": INJECTION_REASON}
     return out

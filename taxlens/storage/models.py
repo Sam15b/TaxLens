@@ -24,6 +24,7 @@ AuditAction = Literal[
     "unmask",
     "refused_injection",
     "delete_document",
+    "read_audit",
 ]
 AuditOutcome = Literal["ok", "not_found", "refused", "error"]
 
@@ -75,7 +76,8 @@ class User(_Model):
 
 
 class Workspace(_Model):
-    id: str = Field(default_factory=new_id)
+    id: str = Field(default_factory=new_id, pattern=r"^[^_]")
+    """Ids starting with ``_`` are reserved for the audit log's ``_system`` partition."""
     name: str = Field(min_length=1, max_length=200)
     is_public: bool = False
     created_at: datetime = Field(default_factory=utcnow)

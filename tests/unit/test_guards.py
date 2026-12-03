@@ -66,7 +66,11 @@ def test_repr_shows_no_original() -> None:
 def test_input_guard_masks_and_keeps_the_mapping_out_of_the_state() -> None:
     with pii_scope(QUESTION) as pii:
         out = guards.input_guard({})
-        assert out == {"masked_question": MASKED, "attempts": 0}
+        assert out == {
+            "masked_question": MASKED,
+            "attempts": 0,
+            "pii_entity_counts": {"IN_PAN": 1, "IN_AADHAAR": 1, "PHONE_NUMBER": 1},
+        }
         assert pii.mapping == {
             "<IN_PAN_1>": PAN,
             "<IN_AADHAAR_1>": AADHAAR,

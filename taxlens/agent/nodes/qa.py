@@ -85,7 +85,18 @@ def generate(state: TaxLensState) -> dict[str, Any]:
     attempts = state.get("attempts", 0) + 1
     prompt = qa_user_message(state["masked_question"], state["hits"], retry=attempts > 1)
     reply = get_llm().invoke([SystemMessage(QA_SYSTEM), HumanMessage(prompt)])
-    return {"answer": message_text(reply).strip(), "attempts": attempts}
+    return {"answer": message_text(reply).strip(), "attempts": attempts, **_usage(state, reply)}
+
+
+def _usage(state: TaxLensState, reply: Any) -> dict[str, int]:
+    """The reply's token counts added to the running totals (nothing if the model reports none)."""
+    usage = getattr(reply, "usage_metadata", None)
+    if not usage:
+        return {}
+    return {
+        "prompt_tokens": state.get("prompt_tokens", 0) + int(usage.get("input_tokens", 0)),
+        "completion_tokens": state.get("completion_tokens", 0) + int(usage.get("output_tokens", 0)),
+    }
 
 
 def check_citations(state: TaxLensState) -> dict[str, Any]:

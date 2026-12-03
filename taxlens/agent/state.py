@@ -46,3 +46,6 @@ class TaxLensState(TypedDict, total=False):
     attempts: int
     error: str | None
     disclaimer: str
+    pii_entity_counts: dict[str, int]  # set by input_guard: types and counts only, for the audit
+    prompt_tokens: int  # summed over answer attempts, for the audit row
+    completion_tokens: int
