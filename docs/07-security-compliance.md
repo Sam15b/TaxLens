@@ -136,6 +136,16 @@ class CosmosRepository:
 - Call `repo.get_document("B", A_doc_id)`, and expect `None` in both SQLite and Cosmos.
 - Deleting workspace A removes namespace `ws-A`, A's blobs, and A's document items. Audit items stay.
 
+**As built (day 16):** `tests/integration/test_isolation.py` has one test per layer, plus one for a
+member removed while their token is still valid. Each was seen to fail with its layer broken: the
+membership check skipped, the store searching every workspace, `get_document` without its
+`workspace_id` condition, and the purge skipping the namespace. The repository and API tests run
+unmarked; the Pinecone variants are marked `integration`. `/ask` searches exactly
+`[workspace, "public"]` (`qa.search_workspaces`), and each citation carries the `workspace_id` of
+the namespace that returned it. `DELETE /documents/{id}` and `purge_workspace` live in
+`taxlens/storage/purge.py`: chunks first, then blobs, then repository items, so a failure part-way
+leaves the item and can be retried.
+
 ## 7.4 Authentication and authorisation
 
 ```python

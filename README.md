@@ -26,8 +26,10 @@ names, phone numbers) **before** any text reaches an LLM.
 > every question is masked before the LLM or a trace sees it (a CI test fails if PII reaches a
 > span), prompt injections are refused, and suspicious chunks are kept out of retrieval. Day 15:
 > OAuth2 password login with JWTs, scopes on every route (`ask`, `redact`, ...) and workspace
-> membership checked against the database on each request; next is the audit log
-> ([progress](docs/04-build-guide.md#week-3--security-review-redact-docker)).
+> membership checked against the database on each request. Day 16: client workspaces are isolated
+> in Pinecone and the repository (a cross-tenant test per layer), every API call writes one
+> append-only audit row that admins can list, and documents can be deleted everywhere; next are
+> uploads ([progress](docs/04-build-guide.md#week-3--security-review-redact-docker)).
 
 ## Why it's interesting
 
