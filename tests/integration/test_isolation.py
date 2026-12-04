@@ -73,7 +73,7 @@ def seed(
             repo.create_workspace(Workspace(id=ws, name=ws))
         doc = document(ws)
         repo.create_document(doc)
-        blobs.paths.add(doc.blob_path)
+        blobs.upload(doc.blob_path, b"%PDF-")
         store.upsert(chunks(doc, text, vector))
         docs.append(doc)
     return docs[0], docs[1]

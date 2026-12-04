@@ -32,6 +32,7 @@ UPDATABLE_DOCUMENT_FIELDS = frozenset(
         "sparse_model",
         "chunk_count",
         "suspicious_chunks",
+        "pii_entities_masked",
         "error",
     }
 )

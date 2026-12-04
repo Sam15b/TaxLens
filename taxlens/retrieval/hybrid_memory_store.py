@@ -87,6 +87,17 @@ class HybridMemoryStore:
     def delete_namespace(self, workspace_id: str) -> None:
         self._drop(lambda r: r.workspace_id == workspace_id)
 
+    def document_chunks(self, *, document_id: str, workspace_id: str) -> list[SearchHit]:
+        mine = (
+            r
+            for r in self.records
+            if r.workspace_id == workspace_id and r.id.startswith(f"{document_id}#")
+        )
+        return [
+            SearchHit(r.id, r.document_id, r.content, 0.0, _metadata(r))
+            for r in sorted(mine, key=lambda r: r.id)
+        ]
+
     def count(self, workspace_id: str) -> int:
         return sum(r.workspace_id == workspace_id for r in self.records)
 

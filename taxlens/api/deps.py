@@ -33,6 +33,8 @@ from taxlens.storage.blob import BlobStore
 from taxlens.storage.blob import get_blob_store as _configured_blob_store
 from taxlens.storage.factory import get_repository as _configured_repository
 from taxlens.storage.models import AuditAction
+from taxlens.storage.queue import IngestQueue
+from taxlens.storage.queue import get_ingest_queue as _configured_ingest_queue
 
 SCOPES = {
     "ask": "Ask questions",
@@ -63,6 +65,11 @@ def get_vector_store() -> VectorStore:
 def get_blob_store() -> BlobStore:
     """The configured blob store. Tests swap it with ``app.dependency_overrides``."""
     return _configured_blob_store()
+
+
+def get_ingest_queue() -> IngestQueue:
+    """The configured ingest queue. Tests swap it with ``app.dependency_overrides``."""
+    return _configured_ingest_queue()
 
 
 @dataclass(frozen=True)
@@ -145,8 +152,9 @@ def audit_event(
     when the request is over: exactly one row per call, failed calls included.
 
     A request that fails is recorded with ``outcome`` ``refused`` (4xx), ``not_found`` (404) or
-    ``error``, and as ``failure_action`` if given (``login`` → ``login_failed``). A 401 is not
-    recorded: the caller never proved who they are, so there is no one to attribute it to.
+    ``error``, and as ``failure_action`` if given (``login`` → ``login_failed``); otherwise as the
+    action the route last set (``review`` → ``refused_injection``). A 401 is not recorded: the
+    caller never proved who they are, so there is no one to attribute it to.
     """
 
     def dependency(
@@ -168,7 +176,7 @@ def audit_event(
         except Exception as exc:
             if getattr(exc, "status_code", None) != 401:
                 record.outcome = outcome_for(exc)
-                record.action = failure_action or action
+                record.action = failure_action or record.action
                 write()
             raise
         write()

@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from taxlens.agent.prompts import DISCLAIMER
 from taxlens.retrieval.base import SearchFilters
+from taxlens.storage.models import DocStatus
 
 DocTypeIn = Literal["act", "rules", "circular", "notification", "client_doc"]
 
@@ -127,6 +128,57 @@ class AuditEventOut(BaseModel):
 class AuditListResponse(BaseModel):
     workspace_id: str
     events: list[AuditEventOut]  # newest first
+
+
+class ReviewRequest(BaseModel):
+    document_id: str = Field(min_length=1, max_length=64)
+    focus: str | None = Field(default=None, min_length=3, max_length=1000)
+    """What to check, like a question. Masked and screened for prompt injection like one."""
+
+
+class FindingOut(BaseModel):
+    id: str  # "F1"
+    severity: Literal["high", "medium", "low", "info"]
+    title: str
+    explanation: str
+    citations: list[str]  # refs into ``citations``: ["S2"]
+    evidence: str | None = None
+
+
+class ReviewResponse(BaseModel):
+    """Stays masked: placeholders like <IN_PAN_1> are not reversed, so it is safe to store."""
+
+    document_id: str
+    document_type: str
+    summary: str
+    findings: list[FindingOut]  # most severe first
+    citations: list[CitationOut]
+    pii_masked: bool = True
+    disclaimer: str = DISCLAIMER
+    trace_id: str | None = None
+    prompt_version: str
+    model: str
+
+
+class IngestResponse(BaseModel):
+    document_id: str
+    status: DocStatus
+    duplicate: bool
+    """True when this workspace already had the same file (by sha256): nothing new was queued."""
+
+
+class DocumentOut(BaseModel):
+    """A document's indexing status. No title and no text: those may hold personal data."""
+
+    document_id: str
+    status: DocStatus
+    doc_type: DocTypeIn
+    chunk_count: int
+    pii_entities_masked: int
+    suspicious_chunks: int
+    error: str | None = None
+    created_at: datetime
+    updated_at: datetime
 
 
 class ErrorBody(BaseModel):

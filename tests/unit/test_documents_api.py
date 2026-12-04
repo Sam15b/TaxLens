@@ -34,7 +34,7 @@ def add_document(
         doc_type="client_doc",
     )
     repo.create_document(doc)
-    blobs.paths.add(doc.blob_path)
+    blobs.upload(doc.blob_path, b"%PDF-")
     store.upsert(
         [
             ChunkRecord(

@@ -23,6 +23,7 @@ from taxlens.storage.models import PUBLIC_WORKSPACE_ID
 
 UPSERT_BATCH = 100  # records per request: stays under Pinecone's 2 MB request limit
 BOOST_TOP_K = 10
+FETCH_BATCH = 100  # ids per fetch: they go in the URL
 
 Sparse = dict[str, list[Any]]  # {"indices": [...], "values": [...]}
 
@@ -113,6 +114,20 @@ class PineconeStore:
                 self.index.delete(ids=ids, namespace=ns)
                 deleted += len(ids)
         return deleted
+
+    def document_chunks(self, *, document_id: str, workspace_id: str) -> list[SearchHit]:
+        """List the ids by prefix, then fetch them (at most ``FETCH_BATCH`` per request)."""
+        ns = namespace_for(workspace_id)
+        ids = sorted(
+            v.id
+            for page in self.index.list(prefix=f"{document_id}#", namespace=ns)
+            for v in page.vectors
+        )
+        hits = []
+        for batch in batched(ids, FETCH_BATCH):
+            fetched = self.index.fetch(ids=list(batch), namespace=ns).vectors
+            hits += [_hit(workspace_id, fetched[i], 0.0) for i in batch if i in fetched]
+        return hits
 
     def delete_namespace(self, workspace_id: str) -> None:
         """Delete a whole workspace (``index.delete(delete_all=True)`` on its namespace)."""

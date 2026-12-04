@@ -1,27 +1,94 @@
 """In-memory test doubles, so unit tests need no Pinecone key or LLM."""
 
+import os
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import AIMessage
 
 from taxlens.retrieval.base import ChunkRecord
 from taxlens.retrieval.memory_store import InMemoryStore
+from taxlens.storage.queue import QueueMessage, encode
 
 # The in-memory store lives in the package (the eval runner uses it too). Tests use this name.
 FakeVectorStore = InMemoryStore
 
 
 class FakeBlobStore:
-    """Blob paths in a set: ``delete`` removes one and says whether it was there."""
+    """Blobs in a dict. ``paths`` is the set of blob names, like the store's listing."""
 
     def __init__(self, *paths: str) -> None:
-        self.paths = set(paths)
+        self.blobs: dict[str, bytes] = dict.fromkeys(paths, b"")
+        self.temp_files: list[Path] = []
+
+    @property
+    def paths(self) -> set[str]:
+        return set(self.blobs)
+
+    def upload(self, path: str, data: bytes) -> None:
+        self.blobs[path] = data
+
+    @contextmanager
+    def download_to_temp(self, path: str) -> Iterator[Path]:
+        if path not in self.blobs:
+            raise FileNotFoundError(path)
+        fd, name = tempfile.mkstemp(suffix=Path(path).suffix)
+        os.close(fd)
+        local = Path(name)
+        local.write_bytes(self.blobs[path])
+        self.temp_files.append(local)
+        try:
+            yield local
+        finally:
+            local.unlink(missing_ok=True)
 
     def delete(self, path: str) -> bool:
-        if path in self.paths:
-            self.paths.remove(path)
-            return True
-        return False
+        return self.blobs.pop(path, None) is not None
+
+
+class FakeIngestQueue:
+    """An in-memory ingest queue. A received message stays hidden until it is deleted or
+    ``expire()`` makes it visible again (its visibility timeout running out)."""
+
+    def __init__(self) -> None:
+        self.messages: dict[str, list[Any]] = {}  # id -> [content, dequeue_count, visible]
+        self.poison: list[str] = []
+        self._next = 0
+
+    def enqueue(self, msg: Any) -> None:
+        self.put(encode(msg))
+
+    def put(self, content: str) -> None:
+        """Enqueue raw text, like Event Grid does."""
+        self._next += 1
+        self.messages[f"m{self._next}"] = [content, 0, True]
+
+    def receive(self, max_messages: int, visibility_timeout: int) -> list[QueueMessage]:
+        out = []
+        for mid, m in self.messages.items():
+            if m[2] and len(out) < max_messages:
+                m[1] += 1
+                m[2] = False
+                out.append(QueueMessage(id=mid, pop_receipt="r", content=m[0], dequeue_count=m[1]))
+        return out
+
+    def expire(self) -> None:
+        for m in self.messages.values():
+            m[2] = True
+
+    def delete(self, msg: QueueMessage) -> None:
+        del self.messages[msg.id]
+
+    def to_poison(self, msg: QueueMessage) -> None:
+        self.poison.append(msg.content)
+        self.delete(msg)
+
+    @property
+    def contents(self) -> list[str]:
+        return [m[0] for m in self.messages.values()]
 
 
 class ScriptedChatModel:

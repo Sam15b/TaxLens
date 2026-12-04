@@ -28,8 +28,11 @@ names, phone numbers) **before** any text reaches an LLM.
 > OAuth2 password login with JWTs, scopes on every route (`ask`, `redact`, ...) and workspace
 > membership checked against the database on each request. Day 16: client workspaces are isolated
 > in Pinecone and the repository (a cross-tenant test per layer), every API call writes one
-> append-only audit row that admins can list, and documents can be deleted everywhere; next are
-> uploads ([progress](docs/04-build-guide.md#week-3--security-review-redact-docker)).
+> append-only audit row that admins can list, and documents can be deleted everywhere. Day 17:
+> `POST /ingest` stores uploads in Blob and queues them; a worker (`--loop` locally, `--once` as a
+> job, poison queue after 5 failures) masks client text before chunking and indexes it; and
+> `POST /review` returns masked findings that cite the public corpus. Next: Docker and Cosmos DB
+> ([progress](docs/04-build-guide.md#week-3--security-review-redact-docker)).
 
 ## Why it's interesting
 
