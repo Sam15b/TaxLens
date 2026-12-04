@@ -68,6 +68,11 @@ class VectorStore(Protocol):
         filters: SearchFilters | None = None,
     ) -> list[SearchHit]: ...
 
+    def document_chunks(self, *, document_id: str, workspace_id: str) -> list[SearchHit]:
+        """Every chunk of one document (ids ``{document_id}#…``) in that workspace only, in
+        chunk order, suspicious ones included (their metadata says so). ``score`` is 0."""
+        ...
+
     def delete_document(self, *, document_id: str, workspace_id: str) -> int:
         """Delete the document's chunks (ids ``{document_id}#…``) from that workspace only."""
         ...

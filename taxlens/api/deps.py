@@ -152,8 +152,9 @@ def audit_event(
     when the request is over: exactly one row per call, failed calls included.
 
     A request that fails is recorded with ``outcome`` ``refused`` (4xx), ``not_found`` (404) or
-    ``error``, and as ``failure_action`` if given (``login`` → ``login_failed``). A 401 is not
-    recorded: the caller never proved who they are, so there is no one to attribute it to.
+    ``error``, and as ``failure_action`` if given (``login`` → ``login_failed``); otherwise as the
+    action the route last set (``review`` → ``refused_injection``). A 401 is not recorded: the
+    caller never proved who they are, so there is no one to attribute it to.
     """
 
     def dependency(
@@ -175,7 +176,7 @@ def audit_event(
         except Exception as exc:
             if getattr(exc, "status_code", None) != 401:
                 record.outcome = outcome_for(exc)
-                record.action = failure_action or action
+                record.action = failure_action or record.action
                 write()
             raise
         write()

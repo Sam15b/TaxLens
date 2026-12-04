@@ -95,6 +95,7 @@ class FakeIndex:
         self.upsert_calls: list[int] = []
         self.queries: list[dict[str, Any]] = []
         self.results: dict[tuple[str, bool], list[tuple[str, float]]] = {}
+        self.fetches: list[int] = []
 
     def upsert(self, *, vectors: list[dict[str, Any]], namespace: str, **_: Any) -> None:
         self.upsert_calls.append(len(vectors))
@@ -116,6 +117,17 @@ class FakeIndex:
         ids = sorted(i for i in self.records.get(namespace, {}) if i.startswith(prefix))
         for start in range(0, len(ids), 2):  # pages of 2
             yield SimpleNamespace(vectors=[SimpleNamespace(id=i) for i in ids[start : start + 2]])
+
+    def fetch(self, *, ids: Sequence[str], namespace: str) -> Any:
+        self.fetches.append(len(ids))
+        records = self.records.get(namespace, {})
+        return SimpleNamespace(
+            vectors={
+                i: SimpleNamespace(id=i, metadata=records[i]["metadata"])
+                for i in ids
+                if i in records
+            }
+        )
 
     def delete(self, *, ids: Sequence[str] = (), namespace: str, delete_all: bool = False) -> None:
         if delete_all:
@@ -228,3 +240,18 @@ def test_each_hit_names_the_workspace_whose_namespace_returned_it(
         ("d#00000", "w1"),
     ]
     assert [q["namespace"] for q in idx.queries] == ["ws-w1", "public"]
+
+
+def test_document_chunks_lists_and_fetches_one_documents_chunks_in_order(
+    store: ps.PineconeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ps, "FETCH_BATCH", 2)
+    store.upsert([make_record("doc", n, ws="ws-a") for n in (2, 0, 1)])
+    store.upsert([make_record("doc", 0, ws="ws-b"), make_record("doc2", 0, ws="ws-a")])
+
+    hits = store.document_chunks(document_id="doc", workspace_id="ws-a")
+
+    assert [h.chunk_id for h in hits] == ["doc#00000", "doc#00001", "doc#00002"]
+    assert all(h.metadata["workspace_id"] == "ws-a" and h.document_id == "doc" for h in hits)
+    assert hits[0].content and hits[0].score == 0.0
+    assert fake(store).fetches == [2, 1]

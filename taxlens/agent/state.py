@@ -32,7 +32,10 @@ class TaxLensState(TypedDict, total=False):
     workspace_ids: list[str]  # client workspace + "public"
     mode: Literal["ask", "review"]  # set by the endpoint
     masked_question: str  # set by input_guard; the only form of the question nodes can see
-    document_text: str  # review mode (already masked)
+    document_id: str  # review mode: the document under review ...
+    document_workspace_id: str  # ... and the workspace it is in (membership already checked)
+    document_type: str  # review mode: set by the review node
+    summary: str  # review mode (masked)
     filters: SearchFilters | None
     top_k: int
     route: Route

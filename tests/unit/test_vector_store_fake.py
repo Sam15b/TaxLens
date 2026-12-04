@@ -92,3 +92,24 @@ def test_delete_namespace_removes_one_workspace(vector_store: FakeVectorStore) -
     vector_store.upsert([record("a", 0, "ws-x", [1.0]), record("a", 0, "public", [1.0])])
     vector_store.delete_namespace("ws-x")
     assert vector_store.count("ws-x") == 0 and vector_store.count("public") == 1
+
+
+def test_document_chunks_are_one_documents_in_one_workspace_in_order(
+    vector_store: FakeVectorStore,
+) -> None:
+    store: VectorStore = vector_store
+    store.upsert(
+        [
+            record("doc", 1, "ws-a", [1.0, 0.0], suspicious=True),
+            record("doc", 0, "ws-a", [1.0, 0.0]),
+            record("doc", 0, "ws-b", [1.0, 0.0]),  # same id, another tenant
+            record("doc2", 0, "ws-a", [1.0, 0.0]),
+        ]
+    )
+    hits = store.document_chunks(document_id="doc", workspace_id="ws-a")
+    assert [(h.chunk_id, h.metadata["workspace_id"]) for h in hits] == [
+        ("doc#00000", "ws-a"),
+        ("doc#00001", "ws-a"),
+    ]
+    assert hits[1].metadata["suspicious"] is True and hits[0].content == "doc chunk 0"
+    assert store.document_chunks(document_id="doc", workspace_id="ws-c") == []

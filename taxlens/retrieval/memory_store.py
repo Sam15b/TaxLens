@@ -75,6 +75,14 @@ class InMemoryStore:
             for score, c in scored[:k]
         ]
 
+    def document_chunks(self, *, document_id: str, workspace_id: str) -> list[SearchHit]:
+        chunks = self.by_workspace.get(workspace_id, {})
+        return [
+            SearchHit(c.id, c.document_id, c.content, 0.0, _metadata(c))
+            for i, c in sorted(chunks.items())
+            if i.startswith(f"{document_id}#")
+        ]
+
     def delete_document(self, *, document_id: str, workspace_id: str) -> int:
         chunks = self.by_workspace.get(workspace_id, {})
         doomed = [i for i in chunks if i.startswith(f"{document_id}#")]

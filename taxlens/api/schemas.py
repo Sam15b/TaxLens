@@ -130,6 +130,36 @@ class AuditListResponse(BaseModel):
     events: list[AuditEventOut]  # newest first
 
 
+class ReviewRequest(BaseModel):
+    document_id: str = Field(min_length=1, max_length=64)
+    focus: str | None = Field(default=None, min_length=3, max_length=1000)
+    """What to check, like a question. Masked and screened for prompt injection like one."""
+
+
+class FindingOut(BaseModel):
+    id: str  # "F1"
+    severity: Literal["high", "medium", "low", "info"]
+    title: str
+    explanation: str
+    citations: list[str]  # refs into ``citations``: ["S2"]
+    evidence: str | None = None
+
+
+class ReviewResponse(BaseModel):
+    """Stays masked: placeholders like <IN_PAN_1> are not reversed, so it is safe to store."""
+
+    document_id: str
+    document_type: str
+    summary: str
+    findings: list[FindingOut]  # most severe first
+    citations: list[CitationOut]
+    pii_masked: bool = True
+    disclaimer: str = DISCLAIMER
+    trace_id: str | None = None
+    prompt_version: str
+    model: str
+
+
 class IngestResponse(BaseModel):
     document_id: str
     status: DocStatus

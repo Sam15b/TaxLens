@@ -26,6 +26,7 @@ from taxlens.agent.state import TaxLensState
 from taxlens.retrieval.base import SearchFilters
 from taxlens.security.context import pii_scope
 from taxlens.security.pii import get_masker
+from taxlens.storage.models import PUBLIC_WORKSPACE_ID
 
 MAX_ATTEMPTS = 2
 
@@ -109,3 +110,20 @@ def answer_question(
         if pii.answer is not None:
             result["answer"] = pii.answer
     return result
+
+
+def review_document(
+    document_id: str, *, workspace_id: str, focus: str | None = None
+) -> dict[str, Any]:
+    """Review one indexed document of ``workspace_id`` (membership already checked). The focus,
+    like a question, goes into the PII scope: ``input_guard`` masks it and checks it for prompt
+    injection. The result stays masked."""
+    state: TaxLensState = {
+        "mode": "review",
+        "workspace_ids": [workspace_id, PUBLIC_WORKSPACE_ID],
+        "document_id": document_id,
+        "document_workspace_id": workspace_id,
+        "attempts": 0,
+    }
+    with pii_scope(focus or ""):
+        return dict(get_graph().invoke(state))

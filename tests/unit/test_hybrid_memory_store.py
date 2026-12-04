@@ -112,3 +112,9 @@ def test_delete_namespace_removes_one_workspace(store: HybridMemoryStore) -> Non
     store.delete_namespace("w1")
     assert store.count("w1") == 0 and store.count("public") == 2
     assert search(store, "gst", ws=["w1"]) == []
+
+
+def test_document_chunks_stay_in_their_workspace(store: HybridMemoryStore) -> None:
+    [hit] = store.document_chunks(document_id="other", workspace_id="w1")
+    assert (hit.chunk_id, hit.content, hit.metadata["workspace_id"]) == ("other#00000", "gst", "w1")
+    assert store.document_chunks(document_id="other", workspace_id="public") == []
