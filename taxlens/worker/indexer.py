@@ -36,7 +36,7 @@ from taxlens.config import settings
 from taxlens.ingestion.pipeline import ingest_document, load_sources
 from taxlens.observability.tracing import request_span
 from taxlens.retrieval.base import VectorStore
-from taxlens.storage.base import AlreadyExistsError, NotFoundError, Repository
+from taxlens.storage.base import AlreadyExistsError, Repository
 from taxlens.storage.blob import BlobStore
 from taxlens.storage.models import PUBLIC_WORKSPACE_ID, Document, Workspace
 from taxlens.storage.queue import IngestQueue, QueueMessage
@@ -142,19 +142,15 @@ class Indexer:
             return
         try:
             job = self.job_for(msg.content)
+            self.index(job, attempt=msg.dequeue_count)
         except BadMessage as exc:
             log.error("message %s can't be processed (%s): moved to the poison queue", msg.id, exc)
             self.queue.to_poison(msg)
             return
-        try:
-            self.index(job, attempt=msg.dequeue_count)
         except Exception:
             # Not deleted: the message becomes visible again after the visibility timeout.
             log.exception(
-                "indexing %s failed (attempt %d of %d)",
-                job.document_id,
-                msg.dequeue_count,
-                self.max_dequeue,
+                "message %s failed (attempt %d of %d)", msg.id, msg.dequeue_count, self.max_dequeue
             )
             return
         self.queue.delete(msg)
@@ -170,8 +166,8 @@ class Indexer:
                 self.repo.update_document(
                     job.workspace_id, job.document_id, status="failed", error=error[:500]
                 )
-        except (BadMessage, NotFoundError):
-            pass
+        except Exception:  # the message goes to the poison queue whatever else fails
+            log.exception("could not mark the document of message %s failed", msg.id)
         log.error("message %s failed %d times: moved to the poison queue", msg.id, self.max_dequeue)
         self.queue.to_poison(msg)
 
@@ -256,7 +252,12 @@ class Indexer:
     def run_forever(self, stop: _Stop) -> None:
         """``--loop``: poll, sleeping ``IDLE_SECONDS`` when the queue is empty."""
         while not stop.requested:
-            if self.process_batch() == 0:
+            try:
+                received = self.process_batch()
+            except Exception:  # the queue or the repository is unreachable: try again later
+                log.exception("receiving from the ingest queue failed")
+                received = 0
+            if received == 0:
                 stop.wait(IDLE_SECONDS)
 
 

@@ -312,3 +312,35 @@ def test_main_once_drains_the_queue(monkeypatch: pytest.MonkeyPatch, indexer: In
     monkeypatch.setattr(worker.settings, "db_backend", "cosmos")  # no migration in the test
     assert worker.main(["--once"]) == 0
     assert calls == ["drain"]
+
+
+def test_a_transient_error_leaves_the_message_for_a_retry(
+    indexer: Indexer,
+    blobs: FakeBlobStore,
+    queue: FakeIngestQueue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(worker, "load_sources", lambda: {"sample-act": ACT})
+    queue.put(event_grid("https://st.blob.core.windows.net/documents/public/sample-act.pdf"))
+    # The blob isn't there (yet): the download fails, which a later attempt can fix.
+    indexer.process_batch()
+    assert len(queue.messages) == 1 and queue.poison == []
+
+
+def test_the_loop_survives_a_queue_outage(
+    indexer: Indexer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stop = worker._Stop()
+    calls: list[int] = []
+
+    def receive(max_messages: int, visibility_timeout: int) -> list[object]:
+        calls.append(1)
+        if len(calls) == 1:
+            raise ConnectionError("queue unreachable")
+        stop.requested = True
+        return []
+
+    monkeypatch.setattr(indexer.queue, "receive", receive)
+    monkeypatch.setattr(stop, "wait", lambda seconds: None)
+    indexer.run_forever(stop)
+    assert len(calls) == 2
