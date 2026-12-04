@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from taxlens.agent.prompts import DISCLAIMER
 from taxlens.retrieval.base import SearchFilters
+from taxlens.storage.models import DocStatus
 
 DocTypeIn = Literal["act", "rules", "circular", "notification", "client_doc"]
 
@@ -127,6 +128,27 @@ class AuditEventOut(BaseModel):
 class AuditListResponse(BaseModel):
     workspace_id: str
     events: list[AuditEventOut]  # newest first
+
+
+class IngestResponse(BaseModel):
+    document_id: str
+    status: DocStatus
+    duplicate: bool
+    """True when this workspace already had the same file (by sha256): nothing new was queued."""
+
+
+class DocumentOut(BaseModel):
+    """A document's indexing status. No title and no text: those may hold personal data."""
+
+    document_id: str
+    status: DocStatus
+    doc_type: DocTypeIn
+    chunk_count: int
+    pii_entities_masked: int
+    suspicious_chunks: int
+    error: str | None = None
+    created_at: datetime
+    updated_at: datetime
 
 
 class ErrorBody(BaseModel):

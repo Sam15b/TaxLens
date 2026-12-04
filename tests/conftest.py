@@ -16,13 +16,18 @@ os.environ["PHOENIX_COLLECTOR_ENDPOINT"] = ""
 # A 32+ byte signing key, so PyJWT doesn't warn and no developer secret is used.
 os.environ["JWT_SECRET"] = "test-only-jwt-secret-0123456789abcdef"
 
-from taxlens.api.deps import get_blob_store, get_repository, get_vector_store  # noqa: E402
+from taxlens.api.deps import (  # noqa: E402
+    get_blob_store,
+    get_ingest_queue,
+    get_repository,
+    get_vector_store,
+)
 from taxlens.main import create_app  # noqa: E402
 from taxlens.security.auth import create_access_token, hash_password  # noqa: E402
 from taxlens.storage.base import Repository  # noqa: E402
 from taxlens.storage.models import Membership, Scope, User, Workspace  # noqa: E402
 from taxlens.storage.sqlite_repo import SqliteRepository  # noqa: E402
-from tests.fakes import FakeBlobStore, FakeVectorStore  # noqa: E402
+from tests.fakes import FakeBlobStore, FakeIngestQueue, FakeVectorStore  # noqa: E402
 
 REPOSITORY_BACKENDS = ["sqlite"]
 
@@ -97,13 +102,22 @@ def api_blobs() -> FakeBlobStore:
 
 
 @pytest.fixture
+def api_queue() -> FakeIngestQueue:
+    return FakeIngestQueue()
+
+
+@pytest.fixture
 def api_app(
-    api_repo: SqliteRepository, api_store: FakeVectorStore, api_blobs: FakeBlobStore
+    api_repo: SqliteRepository,
+    api_store: FakeVectorStore,
+    api_blobs: FakeBlobStore,
+    api_queue: FakeIngestQueue,
 ) -> FastAPI:
     app = create_app()
     app.dependency_overrides[get_repository] = lambda: api_repo
     app.dependency_overrides[get_vector_store] = lambda: api_store
     app.dependency_overrides[get_blob_store] = lambda: api_blobs
+    app.dependency_overrides[get_ingest_queue] = lambda: api_queue
     return app
 
 

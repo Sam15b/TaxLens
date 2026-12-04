@@ -24,6 +24,7 @@ AuditAction = Literal[
     "unmask",
     "refused_injection",
     "delete_document",
+    "read_document",
     "read_audit",
 ]
 AuditOutcome = Literal["ok", "not_found", "refused", "error"]
@@ -108,6 +109,8 @@ class Document(_Model):
     sparse_model: str | None = None
     chunk_count: int = Field(default=0, ge=0)
     suspicious_chunks: int = Field(default=0, ge=0)
+    pii_entities_masked: int = Field(default=0, ge=0)
+    """Personal-data values replaced by placeholders before chunking (client documents)."""
     error: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)

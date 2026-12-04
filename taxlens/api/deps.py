@@ -33,6 +33,8 @@ from taxlens.storage.blob import BlobStore
 from taxlens.storage.blob import get_blob_store as _configured_blob_store
 from taxlens.storage.factory import get_repository as _configured_repository
 from taxlens.storage.models import AuditAction
+from taxlens.storage.queue import IngestQueue
+from taxlens.storage.queue import get_ingest_queue as _configured_ingest_queue
 
 SCOPES = {
     "ask": "Ask questions",
@@ -63,6 +65,11 @@ def get_vector_store() -> VectorStore:
 def get_blob_store() -> BlobStore:
     """The configured blob store. Tests swap it with ``app.dependency_overrides``."""
     return _configured_blob_store()
+
+
+def get_ingest_queue() -> IngestQueue:
+    """The configured ingest queue. Tests swap it with ``app.dependency_overrides``."""
+    return _configured_ingest_queue()
 
 
 @dataclass(frozen=True)

@@ -76,6 +76,7 @@ documents = sa.Table(
     sa.Column("sparse_model", sa.String(200)),
     sa.Column("chunk_count", sa.Integer, nullable=False),
     sa.Column("suspicious_chunks", sa.Integer, nullable=False),
+    sa.Column("pii_entities_masked", sa.Integer, nullable=False, server_default="0"),
     sa.Column("error", sa.Text),
     sa.Column("created_at", sa.String(40), nullable=False),
     sa.Column("updated_at", sa.String(40), nullable=False),
