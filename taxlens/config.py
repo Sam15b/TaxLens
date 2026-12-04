@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     azure_storage_connection_string: SecretStr | None = None
     azure_storage_account_url: str | None = None
     azure_storage_queue_url: str | None = None
+    azure_client_id: str | None = None  # user-assigned managed identity (Container Apps)
     blob_container: str = "documents"
     ingest_queue: str = "ingest-jobs"
     poison_queue: str = "ingest-poison"

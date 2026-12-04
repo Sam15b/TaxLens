@@ -1,5 +1,10 @@
 """In-memory test doubles, so unit tests need no Pinecone key or LLM."""
 
+import os
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import AIMessage
@@ -12,16 +17,35 @@ FakeVectorStore = InMemoryStore
 
 
 class FakeBlobStore:
-    """Blob paths in a set: ``delete`` removes one and says whether it was there."""
+    """Blobs in a dict. ``paths`` is the set of blob names, like the store's listing."""
 
     def __init__(self, *paths: str) -> None:
-        self.paths = set(paths)
+        self.blobs: dict[str, bytes] = dict.fromkeys(paths, b"")
+        self.temp_files: list[Path] = []
+
+    @property
+    def paths(self) -> set[str]:
+        return set(self.blobs)
+
+    def upload(self, path: str, data: bytes) -> None:
+        self.blobs[path] = data
+
+    @contextmanager
+    def download_to_temp(self, path: str) -> Iterator[Path]:
+        if path not in self.blobs:
+            raise FileNotFoundError(path)
+        fd, name = tempfile.mkstemp(suffix=Path(path).suffix)
+        os.close(fd)
+        local = Path(name)
+        local.write_bytes(self.blobs[path])
+        self.temp_files.append(local)
+        try:
+            yield local
+        finally:
+            local.unlink(missing_ok=True)
 
     def delete(self, path: str) -> bool:
-        if path in self.paths:
-            self.paths.remove(path)
-            return True
-        return False
+        return self.blobs.pop(path, None) is not None
 
 
 class ScriptedChatModel:
