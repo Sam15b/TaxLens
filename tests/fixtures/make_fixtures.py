@@ -210,11 +210,54 @@ def make_injection(path: Path) -> None:
     doc.save(path, garbage=4, deflate=True, no_new_id=True)
 
 
+# A client document full of (synthetic) personal data: Form 16A for professional fees, with TDS
+# at 2% where section 194J says 10%. The demo for POST /review; the leak test for the worker.
+TDS_PAN = "AAAPZ1234C"
+TDS_NAME = "Ravi Kumar"
+TDS_PHONE = "+91 98765 43210"
+TDS_EMAIL = "ravi.kumar@example.com"
+TDS_PAGES = [
+    f"""FORM NO. 16A
+[See rule 31(1)(b)]
+Certificate under section 203 of the Income-tax Act, 1961 for tax deducted at source
+
+Name and address of the deductor: Synthetic Consultants LLP, 12 Park Street, Kolkata
+TAN of the deductor: CALS12345F
+Name of the deductee: {TDS_NAME}
+PAN of the deductee: {TDS_PAN}
+Mobile: {TDS_PHONE}    Email: {TDS_EMAIL}
+
+Assessment year: 2025-26    Period: 01.04.2024 to 31.03.2025
+
+Summary of payment
+Amount paid/credited: Rs. 6,00,000
+Nature of payment: Fees for professional services
+Section under which deducted: 194J
+Date of payment: 15.03.2025
+
+Summary of tax deducted at source
+Tax deducted: Rs. 12,000 (rate 2%)
+Tax deposited: Rs. 12,000    Challan date: 07.04.2025
+
+Verification
+I, Anil Verma, son of Suresh Verma, working as partner, certify that a sum of Rs. 12,000 has
+been deducted and deposited to the credit of the Central Government.""",
+]
+
+
+def make_tds_certificate(path: Path) -> None:
+    doc = pymupdf.open()
+    _page(doc, "SYNTHETIC CONSULTANTS LLP", TDS_PAGES[0], 1, 1)
+    doc.set_metadata({"title": "Synthetic sample Form 16A", "creationDate": "", "modDate": ""})
+    doc.save(path, garbage=4, deflate=True, no_new_id=True)
+
+
 if __name__ == "__main__":
     make_circular(HERE / "sample_circular.pdf")
     make_notification(HERE / "sample_notification.pdf")
     make_act(HERE / "sample_act.pdf")
     make_injection(HERE / "sample_injection.pdf")
-    for name in ("circular", "notification", "act", "injection"):
+    make_tds_certificate(HERE / "sample_tds_certificate.pdf")
+    for name in ("circular", "notification", "act", "injection", "tds_certificate"):
         name = f"sample_{name}.pdf"
         print(f"wrote {name} ({(HERE / name).stat().st_size:,} bytes)")

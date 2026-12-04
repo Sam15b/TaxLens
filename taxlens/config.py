@@ -74,6 +74,9 @@ class Settings(BaseSettings):
     ingest_queue: str = "ingest-jobs"
     poison_queue: str = "ingest-poison"
     max_upload_mb: int = 25
+    # Seconds a received job stays hidden. Must exceed the slowest ingest (the big Act), or a
+    # second execution picks the same document up while the first is still on it.
+    worker_visibility_timeout: int = 900
 
     # ── Auth ─────────────────────────────────────────────────────────
     jwt_secret: SecretStr = SecretStr("change-me")
