@@ -288,6 +288,7 @@ uv run python -m taxlens.worker.indexer --loop    # in a second terminal
 uv run ruff check . ; uv run ruff format .
 uv run mypy taxlens
 uv run pytest                                     # unit + integration, no LLM calls
+uv run pytest -m integration tests/integration/test_ingest_azurite.py  # upload path on Azurite
 uv run pytest -m eval                             # real eval (costs API calls)
 
 docker compose up --build                         # everything in containers
@@ -295,6 +296,10 @@ docker compose --profile local-llm up -d ollama   # local Llama
 ```
 
 Phoenix UI: <http://localhost:6006>. Swagger: <http://localhost:8000/docs>.
+
+If the Azurite image can't be pulled (mcr.microsoft.com blocked or down), run the same emulator
+from npm: `npx azurite --location var/azurite --skipApiVersionCheck --loose` (Node 18+). The
+Azurite tests use `UseDevelopmentStorage=true`, so they find either on `127.0.0.1:10000-10001`.
 
 ## 3.7 Getting the source documents
 

@@ -58,8 +58,10 @@ zero false positives on the real snippets and on all 100 golden questions and an
 
 ### Rules
 
-- **Where masking happens:** in `input_guard` for questions, in the ingestion pipeline for
-  `client_doc` documents (chunks are **stored masked**), and in `/redact`. Public government
+- **Where masking happens:** in `input_guard` for questions (and `/review` focuses), in the
+  ingestion pipeline for every document outside the `public` workspace, whatever `doc_type` the
+  uploader picked (chunks are **stored masked**; the text is masked right after cleaning, before
+  LlamaIndex chunks it, and the mapping is dropped), and in `/redact`. Public government
   documents are not masked, since they contain no personal data and masking them could hide
   officials' names, which are fine to keep.
 - **The originals never enter the graph state.** The state is traced, its initial input and final

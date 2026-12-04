@@ -633,6 +633,18 @@ shows a full `/ask` trace with token counts.
 > `DELETE /documents/{id}` removes chunks, blob and item. A cross-tenant test per isolation layer
 > fails when that layer is broken. Still to do: blob storage (stubbed until day 17), and the
 > Pinecone isolation tests need `PINECONE_API_KEY`.
+>
+> **Progress (2026-12-04):** Sprint 3 day 17 is done: a blob client (Azurite connection string,
+> else managed identity) and an ingest queue client with a poison queue, both tested against
+> Azurite. `POST /ingest` checks size (413), magic bytes (415) and duplicates by sha256, stores
+> the file under `workspaces/{ws}/{doc_id}.pdf` and queues it; `GET /documents/{id}` reports the
+> status and counts. The worker (`--loop` / `--once`) reads our jobs and Event Grid events, masks
+> the text of every client-workspace document before chunking (a leak test scans the exported
+> spans and the stored chunks), skips documents deleted mid-index, and poisons a job after 5
+> failed attempts, marking its document `failed`. `POST /review` classifies the document, finds
+> the governing provisions in the public corpus and returns cited, masked findings. Still to do:
+> one live review of the synthetic Form 16A (needs an LLM key), measuring the slowest ingest for
+> `WORKER_VISIBILITY_TIMEOUT`, and `?unmask=true` / inline uploads on `/review`.
 
 - [x] `security/pii.py` + `recognizers.py` + tests on synthetic data
 - [ ] Port the SIH Redact rules into `recognizers.py` with their original tests
@@ -643,8 +655,8 @@ shows a full `/ask` trace with token counts.
 - [ ] `cosmos_repo.py` + `tests/integration/test_repository_contract.py` (SQLite + Cosmos emulator)
 - [x] `audit_log` table + writer (dependency on every endpoint)
 - [x] `security/injection.py` + flagging chunks at ingest + refusal in `input_guard`
-- [ ] `POST /ingest` (Blob + queue) and the worker in `--loop` mode
-- [ ] `POST /review`
+- [x] `POST /ingest` (Blob + queue) and the worker in `--loop` mode
+- [x] `POST /review`
 - [ ] Final Dockerfile + compose; `docker compose up` works from a clean clone
 
 Details and code: [Security & compliance](07-security-compliance.md).
@@ -709,6 +721,12 @@ if __name__ == "__main__":
 Note that a failed message's `dequeue_count` keeps rising each time it reappears, so the
 `> MAX_DEQUEUE` check eventually moves it to the poison queue. When it does, also set the
 document's status to `failed` and store the error text.
+
+The built worker (`taxlens/worker/indexer.py`) follows this sketch with a few additions: the
+clients are injected (`Indexer(repo, store, blobs, queue)`), so tests run it on fakes; a message
+that can't be parsed goes to the poison queue at once; a transient failure (a blob download, a
+queue outage) leaves the message for a retry instead of stopping the loop; `--loop` stops cleanly
+on SIGTERM; and the blob is downloaded to a temporary file that is deleted after the job.
 
 **Definition of done:** a user without membership gets 403 for another workspace (tested); no PAN
 or Aadhaar appears in any Phoenix trace (tested by searching exported spans); the injection test

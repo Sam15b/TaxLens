@@ -72,9 +72,17 @@ title=AY 2024-25 intimation    # optional
 ```
 
 Uploading the same file to the same workspace again returns the existing `document_id` with
-`"duplicate": true`, because documents are deduplicated by sha256.
+`"duplicate": true`, because documents are deduplicated by sha256. A duplicate of a document that
+`failed` is queued again. Other answers: `400 empty_file`, `413`, `415` (magic bytes, not the file
+name), `503 queue_unavailable` (the document is marked `failed`, so uploading again retries).
+Only a user with the `admin` scope can add to the `public` workspace, and never a `client_doc`.
+The text of every document in a client workspace is masked before it is chunked, whatever its
+`doc_type`. Audited as `ingest`, with the file's sha256 as `request_hash`.
 
 ### `GET /documents/{document_id}`
+
+Scope `ingest`, and `X-Workspace-Id` is required. A document of another workspace is a 404.
+Audited as `read_document`. The title is not returned: it may hold personal data.
 
 ```json
 {
@@ -85,7 +93,8 @@ Uploading the same file to the same workspace again returns the existing `docume
   "pii_entities_masked": 12,
   "suspicious_chunks": 0,
   "error": null,
-  "created_at": "2026-11-02T09:15:00Z"
+  "created_at": "2026-11-02T09:15:00Z",
+  "updated_at": "2026-11-02T09:16:12Z"
 }
 ```
 
@@ -96,8 +105,8 @@ all three places, in this order: its chunks (by the id prefix `{document_id}#`, 
 workspace's namespace only), its blob, then its repository item. If a step fails, the item is
 still there and the delete can be retried. A document that isn't in this workspace, including one
 in someone else's, is a 404. The deletion is audited as `delete_document` with the document id;
-audit rows themselves are never deleted. (Blob storage arrives with uploads on day 17; until then
-there are no blobs to delete.)
+audit rows themselves are never deleted. A document deleted while the worker is indexing it gets
+no chunks: the worker checks before and after its upsert.
 
 ## 5.4 `POST /ask`. Scope: `ask`
 
@@ -153,7 +162,11 @@ calculator), so the client can show the slab breakdown.
 
 ## 5.5 `POST /review`. Scope: `review`
 
-Review a client document that was already ingested, or upload one inline.
+Review a client document that was already ingested. `X-Workspace-Id` is required; the document
+must be in that workspace (404) and `indexed` (409 `not_indexed`). The provisions come from the
+`public` corpus only. A `focus` is masked and screened like an `/ask` question: an injection is
+`400 refused`, audited as `refused_injection`. Findings that cite no retrieved source are dropped.
+(Uploading inline is not built yet: upload with `POST /ingest` first.)
 
 ```json
 {
@@ -166,8 +179,10 @@ Review a client document that was already ingested, or upload one inline.
 
 ```json
 {
-  "document_type": "tds_certificate",
-  "summary": "Form 16A issued by <ORG_1> for <PERSON_1> (PAN <IN_PAN_1>) ...",
+  "document_id": "b1f2...",
+  "document_type": "tds_certificate",   // tds_certificate | income_tax_notice | gst_notice |
+                                        // invoice | agreement | tax_return | other
+  "summary": "Form 16A issued by Synthetic Consultants LLP for <PERSON_1> (PAN <IN_PAN_1>) ...",
   "findings": [
     {
       "id": "F1",
@@ -181,13 +196,16 @@ Review a client document that was already ingested, or upload one inline.
   "citations": [ { "ref": "S2", "title": "Income-tax Act, 1961 — s. 194J", "...": "..." } ],
   "pii_masked": true,
   "disclaimer": "Informational only. Not legal or tax advice.",
-  "trace_id": "..."
+  "trace_id": "...",
+  "prompt_version": "review-v1",
+  "model": "gemini-2.5-flash"
 }
 ```
 
 The review output stays **masked**: placeholders are not reversed. That makes it safe to share
-or store. A user with the `admin` scope can request `?unmask=true`, and that request is logged in
-the audit log.
+or store. Planned: a user with the `admin` scope can request `?unmask=true`, logged in the audit
+log as `unmask`. It is not built yet: the placeholder mapping is dropped at ingest, so unmasking
+needs the document re-masked from its blob.
 
 ## 5.6 `POST /redact`. Scope: `redact`
 
