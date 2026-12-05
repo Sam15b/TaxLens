@@ -212,31 +212,37 @@ services:
 
   api:
     build: .
-    env_file: .env
+    image: taxlens:local                 # built once, reused by the worker
+    env_file: [{ path: .env, required: false }]   # a fresh clone starts without one
     environment: *app-env
     ports: ["8000:8000"]
     volumes: [appdata:/app/var]          # SQLite file shared with the worker
     depends_on:
       azurite: { condition: service_started }
       phoenix: { condition: service_started }
-    command: >
-      sh -c "alembic upgrade head &&
-             uvicorn taxlens.main:app --host 0.0.0.0 --port 8000"
+    command: sh -c "alembic upgrade head && exec uvicorn taxlens.main:app --host 0.0.0.0 --port 8000"
+    healthcheck:                         # the slim image has no curl
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
 
   worker:
-    build: .
-    env_file: .env
+    image: taxlens:local
+    env_file: [{ path: .env, required: false }]
     environment: *app-env
     volumes: [appdata:/app/var]
     depends_on:
-      api: { condition: service_started }   # api runs the migrations first
+      azurite: { condition: service_started }
+      api: { condition: service_healthy }   # migrated database first
     command: python -m taxlens.worker.indexer --loop
 
   # ── optional profiles ─────────────────────────────
-  cosmos:                                # test the Cosmos repository locally
-    image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview
+  cosmos:                                # Cosmos repository contract tests
+    image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-latest
     profiles: ["cosmos"]
-    ports: ["8081:8081", "1234:1234"]    # 1234 = Data Explorer UI
+    ports: ["8081:8081", "1234:1234", "8082:8080"]   # gateway (HTTP), Data Explorer, /ready
 
   ollama:
     image: ollama/ollama
@@ -267,11 +273,17 @@ Why SQLite works with two processes: the repository turns on WAL mode and a busy
 connection, so the API and the worker can write to the same file safely. In Azure, both talk to
 Cosmos DB instead, so this only matters locally.
 
-To run against the **Cosmos emulator** instead of SQLite:
-`docker compose --profile cosmos up -d cosmos`, then set `DB_BACKEND=cosmos`,
-`COSMOS_ENDPOINT=http://localhost:8081/` and `COSMOS_KEY` to the emulator's well-known key (from the
-emulator docs), and run `uv run python scripts/init_cosmos.py`. Check the emulator docs for whether
-your image version serves HTTP or HTTPS by default.
+The image bakes the FastEmbed models (dense + SPLADE) at build time, so containers never
+download them, and only `/app/var` and `/app/.models` belong to the non-root app user.
+
+**Cosmos DB contract tests:** `docker compose --profile cosmos up -d cosmos`, then
+`uv run pytest -m cosmos`. Every test gets a throwaway database on the emulator (the vNext emulator
+serves plain HTTP on 8081 by default). CI runs the same job on every pull request.
+
+To run the **app** on the emulator instead of SQLite: `uv run python -m scripts.init_cosmos`
+(creates the database and containers), then set `DB_BACKEND=cosmos`,
+`COSMOS_ENDPOINT=http://localhost:8081/` and `COSMOS_KEY` to the emulator's well-known key in
+`.env`.
 
 ## 3.6 Daily commands
 
@@ -291,7 +303,9 @@ uv run pytest                                     # unit + integration, no LLM c
 uv run pytest -m integration tests/integration/test_ingest_azurite.py  # upload path on Azurite
 uv run pytest -m eval                             # real eval (costs API calls)
 
-docker compose up --build                         # everything in containers
+docker compose up -d --build                      # everything in containers
+.\scripts\smoke.ps1                               # ready -> user -> token -> /ask -> /ingest -> /review
+docker compose --profile cosmos up -d cosmos; uv run pytest -m cosmos   # Cosmos repository
 docker compose --profile local-llm up -d ollama   # local Llama
 ```
 

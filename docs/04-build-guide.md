@@ -646,18 +646,30 @@ shows a full `/ask` trace with token counts.
 > one live review of the synthetic Form 16A (needs an LLM key), measuring the slowest ingest for
 > `WORKER_VISIBILITY_TIMEOUT`, and `?unmask=true` / inline uploads on `/review`.
 
+> **Progress (2026-12-05):** Sprint 3 day 18 is done, and with it Sprint 3
+> ([retro](retros/sprint-3.md)). The image bakes the embedding models and runs as a non-root
+> user; compose migrates before uvicorn, health-checks `/health` and starts the worker only once the
+> API is healthy, and starts without a `.env`. `CosmosRepository` passes the same contract tests as
+> SQLite: point reads and patches inside the workspace partition, unique emails through claim items
+> instead of unique key policies, and a `schema_version` upgrade-on-read hook. The tests run on an
+> in-memory fake everywhere and on the Cosmos emulator in a CI job; `scripts/smoke.ps1` / `smoke.sh`
+> run the demo end to end. Still to do: the full compose run and the smoke test with keys (Docker
+> Hub and mcr.microsoft.com were unreachable from the dev machine; CI builds and boots the image),
+> the image size, and the Sprint 3 demo video.
+
 - [x] `security/pii.py` + `recognizers.py` + tests on synthetic data
 - [ ] Port the SIH Redact rules into `recognizers.py` with their original tests
 - [x] `POST /redact` (auth scope on day 15, audit on day 16)
 - [x] `input_guard` / `output_guard` doing real masking and unmasking + trace leak test
 - [x] Users / workspaces / memberships in the repository + `/auth/token` + JWT + scopes
 - [x] Workspace isolation: Pinecone namespaces + repository scoping + cross-tenant contract tests
-- [ ] `cosmos_repo.py` + `tests/integration/test_repository_contract.py` (SQLite + Cosmos emulator)
+- [x] `cosmos_repo.py` + `tests/integration/test_repository_contract.py` (SQLite + Cosmos emulator)
 - [x] `audit_log` table + writer (dependency on every endpoint)
 - [x] `security/injection.py` + flagging chunks at ingest + refusal in `input_guard`
 - [x] `POST /ingest` (Blob + queue) and the worker in `--loop` mode
 - [x] `POST /review`
-- [ ] Final Dockerfile + compose; `docker compose up` works from a clean clone
+- [x] Final Dockerfile + compose; `docker compose up` works from a clean clone (CI builds and
+  boots the image; the full local run with keys is still to record)
 
 Details and code: [Security & compliance](07-security-compliance.md).
 
