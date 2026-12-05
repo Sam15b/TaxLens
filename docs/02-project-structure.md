@@ -161,7 +161,9 @@ TaxLens/
 │   ├── download_sources.py     # reads data/sources.yaml, verifies sha256
 │   ├── init_pinecone.py        # create the index if missing (dimension 384, dotproduct)
 │   ├── seed_index.py           # ingest a folder synchronously (no queue) — local + CI
-│   └── create_user.py          # bootstrap an admin user + workspace
+│   ├── create_user.py          # bootstrap an admin user + workspace
+│   ├── init_cosmos.py          # create the database + containers on the Cosmos emulator
+│   └── smoke.ps1 / smoke.sh    # end-to-end smoke test of a running stack
 │
 ├── infra/
 │   ├── deploy.sh               # az CLI provisioning (week 4)

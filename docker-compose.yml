@@ -18,31 +18,41 @@ services:
 
   api:
     build: .
-    env_file: .env
+    image: taxlens:local                 # the worker reuses this image: built once
+    env_file: [{ path: .env, required: false }]   # a fresh clone runs without one
     environment: *app-env
     ports: ["8000:8000"]
     volumes: [appdata:/app/var]          # SQLite file, shared with the worker
     depends_on:
       azurite: { condition: service_started }
       phoenix: { condition: service_started }
-    # Week 1: change to: sh -c "alembic upgrade head && uvicorn taxlens.main:app --host 0.0.0.0 --port 8000"
+    # Migrations first: the worker only starts once this is healthy, so they never race.
+    command: sh -c "alembic upgrade head && exec uvicorn taxlens.main:app --host 0.0.0.0 --port 8000"
+    healthcheck:                         # the slim image has no curl
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
 
   # Indexes uploads: POST /ingest -> Azurite blob + queue -> this worker -> Pinecone
   worker:
-    build: .
-    env_file: .env
+    image: taxlens:local
+    env_file: [{ path: .env, required: false }]
     environment: *app-env                # traced as the taxlens-worker project
     volumes: [appdata:/app/var]
     depends_on:
       azurite: { condition: service_started }
-      api: { condition: service_started }
+      api: { condition: service_healthy }   # migrated database, then the loop
     command: python -m taxlens.worker.indexer --loop
 
   # ── optional profiles ─────────────────────────────
+  # Repository contract tests on Cosmos DB: up -d cosmos, then `uv run pytest -m cosmos`.
+  # HTTP on 8081 (gateway), 1234 (Data Explorer); health probes on 8080 (/ready).
   cosmos:
-    image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview
+    image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-latest
     profiles: ["cosmos"]
-    ports: ["8081:8081", "1234:1234"]
+    ports: ["8081:8081", "1234:1234", "8082:8080"]
 
   ollama:
     image: ollama/ollama

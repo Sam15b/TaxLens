@@ -11,7 +11,8 @@ server; anyone else gets every scope except ``admin``.
 The ``public`` workspace is created if it is missing. ``--workspace NAME`` (repeatable) creates the
 workspace if needed and adds the user to it; a name always maps to the same workspace id, so running
 the script again for another user joins the same workspace. The password is asked for with
-``getpass``, never taken as an argument (it would end up in the shell history). Running the script
+``getpass``, never taken as an argument (it would end up in the shell history); scripts such as
+``scripts/smoke.ps1`` pipe it in with ``--password-stdin`` instead. Running the script
 for an existing email adds the workspaces only: it never changes a password or scopes.
 
 Run ``uv run alembic upgrade head`` first. See docs/03-local-setup.md § 3.6.
@@ -23,6 +24,7 @@ import argparse
 import getpass
 import sys
 from collections.abc import Callable, Sequence
+from typing import TextIO
 from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy.exc import OperationalError
@@ -75,10 +77,23 @@ def ensure_member(repo: Repository, user_id: str, workspace_id: str, role: Role)
     return True
 
 
-def prompt_password(ask: Callable[[str], str] = getpass.getpass) -> str:
-    password = ask("Password: ")
+def check_password(password: str) -> str:
     if len(password) < MIN_PASSWORD_LENGTH:
         raise BootstrapError(f"the password must be at least {MIN_PASSWORD_LENGTH} characters")
+    return password
+
+
+def read_password_stdin(stream: TextIO | None = None) -> str:
+    """The first line of stdin, for scripts (``--password-stdin``): never an argument.
+
+    A leading byte order mark is dropped: Windows PowerShell 5.1 adds one to piped text.
+    """
+    line = (stream or sys.stdin).readline().rstrip("\r\n")
+    return check_password(line.removeprefix("\N{ZERO WIDTH NO-BREAK SPACE}"))
+
+
+def prompt_password(ask: Callable[[str], str] = getpass.getpass) -> str:
+    password = check_password(ask("Password: "))
     if ask("Repeat password: ") != password:
         raise BootstrapError("the passwords do not match")
     return password
@@ -150,7 +165,12 @@ def main(
     kind.add_argument("--admin", action="store_true", help="every scope, owner of 'public'")
     kind.add_argument("--service", action="store_true", help="ask, redact, review (for MCP)")
     p.add_argument("--workspace", action="append", default=[], metavar="NAME", help="repeatable")
+    p.add_argument(
+        "--password-stdin", action="store_true", help="read the password from stdin (scripts)"
+    )
     a = p.parse_args(argv)
+    if a.password_stdin:
+        ask_password = read_password_stdin
 
     scopes = ADMIN_SCOPES if a.admin else SERVICE_SCOPES if a.service else ANALYST_SCOPES
     if repo is None:

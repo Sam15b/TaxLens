@@ -9,7 +9,14 @@ the partition key, so a call can never read another tenant's partition.
 
 from typing import Any, Protocol
 
-from taxlens.storage.models import AuditEvent, Document, Membership, User, Workspace
+from taxlens.storage.models import (
+    AuditEvent,
+    Document,
+    Membership,
+    User,
+    Workspace,
+    document_id_for,
+)
 
 
 class RepositoryError(Exception):
@@ -37,6 +44,23 @@ UPDATABLE_DOCUMENT_FIELDS = frozenset(
     }
 )
 """Fields ``update_document`` may change. Identity fields (id, workspace, sha256) never change."""
+
+
+def check_document_id(document: Document) -> None:
+    """Document ids are derived from (workspace_id, sha256), so de-duplication is an id conflict.
+
+    Every backend enforces it: in Cosmos DB the id is the only uniqueness guarantee there is.
+    """
+    if document.id != document_id_for(document.workspace_id, document.sha256):
+        raise ValueError("document id must come from Document.new (workspace_id + sha256)")
+
+
+MAX_LIST_LIMIT = 500
+
+
+def clamp_limit(limit: int) -> int:
+    """List limits are kept between 1 and MAX_LIST_LIMIT in every backend."""
+    return max(1, min(limit, MAX_LIST_LIMIT))
 
 
 class Repository(Protocol):

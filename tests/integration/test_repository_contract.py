@@ -1,4 +1,4 @@
-"""Behaviour every Repository backend must have (SQLite today, Cosmos DB later)."""
+"""Behaviour every Repository backend must have: SQLite, and Cosmos DB (fake + emulator)."""
 
 import hashlib
 from datetime import timedelta
@@ -123,6 +123,45 @@ def test_update_document_changes_only_allowed_fields(repo: Repository) -> None:
         repo.update_document(ws.id, doc.id, sha256=sha("tampered"))
     with pytest.raises(ValidationError):
         repo.update_document(ws.id, doc.id, status="done")
+
+
+def test_pii_entities_masked_is_stored_and_updated(repo: Repository) -> None:
+    ws = make_workspace(repo)
+    doc = make_document(repo, ws)
+    assert doc.pii_entities_masked == 0
+
+    updated = repo.update_document(ws.id, doc.id, status="indexed", pii_entities_masked=7)
+    assert updated.pii_entities_masked == 7
+    stored = repo.get_document(ws.id, doc.id)
+    assert stored is not None and stored.pii_entities_masked == 7
+    with pytest.raises(ValidationError):
+        repo.update_document(ws.id, doc.id, pii_entities_masked=-1)
+
+
+def test_updates_keep_fields_they_do_not_name(repo: Repository) -> None:
+    ws = make_workspace(repo)
+    doc = make_document(repo, ws)
+    repo.update_document(ws.id, doc.id, status="processing", title="Form 16")
+    repo.update_document(ws.id, doc.id, chunk_count=3, error=None)
+
+    stored = repo.get_document(ws.id, doc.id)
+    assert stored is not None
+    assert (stored.status, stored.title, stored.chunk_count) == ("processing", "Form 16", 3)
+
+
+def test_document_id_must_come_from_workspace_and_hash(repo: Repository) -> None:
+    ws = make_workspace(repo)
+    doc = Document.new(workspace_id=ws.id, sha256=sha("x"), blob_path="p", doc_type="act")
+    forged = doc.model_copy(update={"id": "not-derived"})
+    with pytest.raises(ValueError, match="Document.new"):
+        repo.create_document(forged)
+    assert repo.list_documents(ws.id) == []
+
+
+def test_document_in_unknown_workspace_is_rejected(repo: Repository) -> None:
+    doc = Document.new(workspace_id="missing", sha256=sha("x"), blob_path="p", doc_type="act")
+    with pytest.raises(NotFoundError):
+        repo.create_document(doc)
 
 
 def test_list_documents_newest_first_with_limit(repo: Repository) -> None:

@@ -12,5 +12,7 @@ def get_repository() -> Repository:
         from taxlens.storage.sqlite_repo import SqliteRepository
 
         return SqliteRepository(settings.sqlite_path)
-    # Cosmos DB backend is added together with the Azure deployment.
-    raise NotImplementedError("DB_BACKEND=cosmos is not implemented yet; use sqlite")
+    # Containers must already exist: scripts/init_cosmos.py (emulator) or the deploy script.
+    from taxlens.storage.cosmos_repo import CosmosRepository
+
+    return CosmosRepository.from_settings()

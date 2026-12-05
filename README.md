@@ -10,7 +10,8 @@ Income-tax Acts (1961 and 2025), CBDT circulars and GST notifications, and every
 sources. It reviews uploaded client documents, and it masks personal data (PAN, Aadhaar, GSTIN,
 names, phone numbers) **before** any text reaches an LLM.
 
-> **Status:** 🚧 Sprints 1–2 done ([retro 1](docs/retros/sprint-1.md)). Finished: ingestion of the
+> **Status:** 🚧 Sprints 1–3 done ([retro 1](docs/retros/sprint-1.md),
+> [retro 3](docs/retros/sprint-3.md)). Finished: ingestion of the
 > public corpus (Acts, circulars, GST notifications) into a Pinecone hybrid index (BGE + SPLADE,
 > RRF section boost), a Gemini → Groq LLM factory, and `POST /ask`, which answers with validated
 > `[S#]` citations or "not found". Sprint 2, days 7–8: the LangGraph router (qa / calc / refuse)
@@ -31,7 +32,10 @@ names, phone numbers) **before** any text reaches an LLM.
 > append-only audit row that admins can list, and documents can be deleted everywhere. Day 17:
 > `POST /ingest` stores uploads in Blob and queues them; a worker (`--loop` locally, `--once` as a
 > job, poison queue after 5 failures) masks client text before chunking and indexes it; and
-> `POST /review` returns masked findings that cite the public corpus. Next: Docker and Cosmos DB
+> `POST /review` returns masked findings that cite the public corpus. Day 18: `docker compose up`
+> runs the whole stack (models baked into the image, migrations on start, health checks), the
+> Cosmos DB repository passes the same contract tests as SQLite (on the emulator in CI), and a
+> smoke script runs the demo end to end. Next: Sprint 4, deploying to Azure
 > ([progress](docs/04-build-guide.md#week-3--security-review-redact-docker)).
 
 ## Why it's interesting
@@ -65,14 +69,26 @@ names, phone numbers) **before** any text reaches an LLM.
 
 ## Quick start
 
+The whole stack (API, indexing worker, Azurite for Blob + Queue, Phoenix for traces) in Docker:
+
 ```powershell
-# prerequisites: Python 3.12, Docker Desktop, and uv (https://docs.astral.sh/uv/) or pip
-uv sync                                   # recommended: .venv with exact versions from uv.lock
-# or, with pip:
-#   py -3.12 -m venv .venv; .venv\Scripts\activate; python -m pip install -r requirements-dev.txt
-Copy-Item .env.example .env               # then fill in your free-tier API keys
-uv run pytest                             # sanity check
-uv run uvicorn taxlens.main:app --reload  # http://localhost:8000/docs
+# prerequisites: Docker Desktop
+git clone https://github.com/Sam15b/TaxLens.git; cd TaxLens
+Copy-Item .env.example .env               # fill in the free-tier keys: GOOGLE_API_KEY / GROQ_API_KEY,
+                                          # PINECONE_API_KEY (it starts without them, but can't answer)
+docker compose up -d --build              # API on http://localhost:8000/docs, Phoenix on :6006
+docker compose exec api python -m scripts.create_user --email you@example.com --admin
+.\scripts\smoke.ps1                      # or scripts/smoke.sh: user -> /ask -> /ingest -> /review
+```
+
+For development, with Python 3.12 and [uv](https://docs.astral.sh/uv/):
+
+```powershell
+uv sync                                   # .venv with exact versions from uv.lock
+# or: py -3.12 -m venv .venv; .venv\Scripts\activate; python -m pip install -r requirements-dev.txt
+uv run pytest                             # unit + contract tests (SQLite and a Cosmos fake)
+docker compose up -d azurite phoenix      # just the emulators, then:
+uv run alembic upgrade head; uv run uvicorn taxlens.main:app --reload
 ```
 
 Full setup: [docs/03-local-setup.md](docs/03-local-setup.md).

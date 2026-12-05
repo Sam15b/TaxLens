@@ -1,12 +1,17 @@
 """In-memory test doubles, so unit tests need no Pinecone key or LLM."""
 
+import json
 import os
+import re
 import tempfile
+import time
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from azure.cosmos.exceptions import CosmosResourceExistsError, CosmosResourceNotFoundError
 from langchain_core.messages import AIMessage
 
 from taxlens.retrieval.base import ChunkRecord
@@ -176,3 +181,96 @@ def wire_qa(
     monkeypatch.setattr(qa, "get_query_vector", vector)
     monkeypatch.setattr(qa, "get_llm", lambda: llm)
     return fixed
+
+
+# ── Cosmos DB ─────────────────────────────────────────────────────────
+_COSMOS_QUERY = re.compile(
+    r"SELECT (?:TOP @(?P<top>\w+) )?(?P<fields>\*|c\.\w+(?:, c\.\w+)*) FROM c"
+    r"(?: WHERE c\.(?P<where>\w+) = @(?P<param>\w+))?"
+    r"(?: ORDER BY c\.(?P<order>\w+)(?P<desc> DESC)?)?$"
+)
+
+
+class FakeCosmosContainer:
+    """The slice of ``azure.cosmos.ContainerProxy`` the repository uses, with the same errors.
+
+    Items are stored as JSON round-trips (like the service), grouped by partition key value.
+    ``cross_partition_queries`` counts fan-out queries, so tests can assert where they happen.
+    """
+
+    def __init__(self, name: str, partition_key: str) -> None:
+        self.id = name
+        self.partition_path = partition_key.lstrip("/")
+        self.partitions: dict[str, dict[str, dict[str, Any]]] = {}
+        self.cross_partition_queries = 0
+
+    def _stored(self, body: dict[str, Any]) -> dict[str, Any]:
+        item: dict[str, Any] = json.loads(json.dumps(body))
+        item.update(_etag=str(uuid.uuid4()), _ts=int(time.time()), _rid="fake")
+        return item
+
+    def create_item(self, body: dict[str, Any]) -> dict[str, Any]:
+        partition = self.partitions.setdefault(str(body[self.partition_path]), {})
+        if body["id"] in partition:
+            raise CosmosResourceExistsError(status_code=409, message="Conflict")
+        partition[body["id"]] = self._stored(body)
+        return dict(partition[body["id"]])
+
+    def read_item(self, item: str, partition_key: str) -> dict[str, Any]:
+        try:
+            return dict(self.partitions[partition_key][item])
+        except KeyError:
+            raise CosmosResourceNotFoundError(status_code=404, message="NotFound") from None
+
+    def delete_item(self, item: str, partition_key: str) -> None:
+        self.read_item(item, partition_key)
+        del self.partitions[partition_key][item]
+
+    def patch_item(
+        self, item: str, partition_key: str, patch_operations: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        current = self.read_item(item, partition_key)
+        for operation in patch_operations:
+            assert operation["op"] == "set", operation
+            current[operation["path"].lstrip("/")] = operation["value"]
+        self.partitions[partition_key][item] = self._stored(current)
+        return dict(self.partitions[partition_key][item])
+
+    def query_items(
+        self,
+        query: str,
+        parameters: list[dict[str, Any]] | None = None,
+        partition_key: str | None = None,
+        enable_cross_partition_query: bool | None = None,
+    ) -> list[dict[str, Any]]:
+        match = _COSMOS_QUERY.match(query)
+        assert match, f"query not understood by the fake: {query}"
+        values = {p["name"].lstrip("@"): p["value"] for p in parameters or []}
+        if partition_key is not None:
+            items = list(self.partitions.get(partition_key, {}).values())
+        else:
+            assert enable_cross_partition_query, "a query without a partition key must opt in"
+            self.cross_partition_queries += 1
+            items = [i for partition in self.partitions.values() for i in partition.values()]
+        if match["where"]:
+            items = [i for i in items if i.get(match["where"]) == values[match["param"]]]
+        if match["order"]:
+            items.sort(key=lambda i: i[match["order"]], reverse=bool(match["desc"]))
+        if match["top"]:
+            items = items[: values[match["top"]]]
+        if match["fields"] != "*":
+            names = [f.strip().removeprefix("c.") for f in match["fields"].split(",")]
+            items = [{n: i[n] for n in names} for i in items]
+        return [dict(i) for i in items]
+
+
+class FakeCosmosDatabase:
+    """``DatabaseProxy`` stand-in holding the containers of ``cosmos_repo.CONTAINERS``."""
+
+    def __init__(self) -> None:
+        from taxlens.storage.cosmos_repo import CONTAINERS
+
+        self.containers = {name: FakeCosmosContainer(name, pk) for name, pk in CONTAINERS.items()}
+
+    def get_container_client(self, name: str) -> FakeCosmosContainer:
+        return self.containers[name]

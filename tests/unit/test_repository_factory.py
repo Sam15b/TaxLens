@@ -23,7 +23,4 @@ def test_sqlite_backend_is_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     assert get_repository() is repo  # cached: one engine per process
 
 
-def test_cosmos_backend_not_available_yet(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "db_backend", "cosmos")
-    with pytest.raises(NotImplementedError):
-        get_repository()
+# The Cosmos DB backend's factory tests are in test_cosmos_repo.py.

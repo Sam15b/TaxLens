@@ -1,5 +1,6 @@
 """scripts/create_user.py against a throwaway SQLite repository."""
 
+import io
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -108,6 +109,29 @@ def test_the_password_prompt_checks_length_and_confirmation() -> None:
 def test_the_password_is_never_an_argument(api_repo: SqliteRepository) -> None:
     with pytest.raises(SystemExit):
         run(api_repo, "--email", "x@example.com", "--password", PASSWORD)
+
+
+def test_password_stdin_for_scripts(
+    api_repo: SqliteRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Windows PowerShell 5.1 pipes "<BOM>text\r\n"
+    piped = "\N{ZERO WIDTH NO-BREAK SPACE}" + PASSWORD + "\r\n"
+    monkeypatch.setattr("sys.stdin", io.StringIO(piped))
+    code = create_user.main(
+        ["--email", "smoke@example.com", "--password-stdin"], repo=api_repo, ask_password=no_prompt
+    )
+    assert code == 0
+    user = api_repo.get_user_by_email("smoke@example.com")
+    assert user is not None and verify_password(PASSWORD, user.password_hash)
+
+
+def test_password_stdin_still_checks_length(
+    api_repo: SqliteRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO("short\n"))
+    code = create_user.main(["--email", "s@example.com", "--password-stdin"], repo=api_repo)
+    assert code == 1
+    assert api_repo.get_user_by_email("s@example.com") is None
 
 
 @pytest.fixture

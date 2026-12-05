@@ -458,7 +458,8 @@ writing).
 
 | Container | Partition key | Item id | Main access pattern |
 |-----------|---------------|---------|---------------------|
-| `users` | `/email` | user uuid | Login: single-partition query by email |
+| `users` | `/id` | user uuid | Point read by id (every authenticated request: the JWT `sub`) |
+| `user_emails` | `/id` | `sha256(email)` | Login: point read of the email's claim, then of the user. Creating the claim is what makes an email unique |
 | `workspaces` | `/id` | workspace uuid | Point read |
 | `memberships` | `/user_id` | `"{user_id}:{workspace_id}"` | List a user's workspaces (single partition) |
 | `documents` | `/workspace_id` | document id | Point read / patch status. The partition key **is** the tenant boundary |
@@ -467,11 +468,20 @@ writing).
 Rules:
 
 - **No cross-partition queries for tenant data.** `documents` and `audit_log` queries always pass
-  `partition_key=workspace_id`, and the repository never sets `enable_cross_partition_query`.
+  `partition_key=workspace_id`. The only fan-out is the membership clean-up in the rare
+  `delete_workspace` (`memberships` holds no documents); a unit test asserts where fan-outs happen.
+- **Uniqueness comes from item ids, not unique key policies** (the Linux emulator doesn't list
+  them, and they only apply inside one logical partition anyway). An email is unique because its
+  `user_emails` claim item can be created once; a file is unique per workspace because the
+  document id is `uuid5(workspace_id + sha256)`, which both backends require.
+- **`schema_version` upgrade-on-read.** `cosmos_repo.UPGRADERS` maps `(container, version)` to a
+  function that upgrades a stored item by one version as it is read, so a schema change never
+  needs a bulk migration. Fields added with a default (like `pii_entities_masked`) need none.
 - **Status updates use patch** (`container.patch_item(..., patch_operations=[{"op": "set", "path": "/status", "value": "indexed"}])`)
   so the worker and the API don't overwrite each other's fields.
 - **Containers are created by the deploy script, not the app.** With Entra ID (managed identity)
-  auth, the Cosmos data-plane SDK can't create databases or containers.
+  auth, the Cosmos data-plane SDK can't create databases or containers. `cosmos_repo.CONTAINERS`
+  is the list both the deploy script and `scripts/init_cosmos.py` (emulator) create.
 
 ### SQLite layout (local + CI)
 

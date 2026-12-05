@@ -36,3 +36,57 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy taxlens
       - run: uv run pytest --cov=taxlens --cov-report=term
+
+  # Repository contract tests on the Cosmos DB Linux emulator (HTTP, a throwaway database per test).
+  cosmos:
+    runs-on: ubuntu-latest
+    services:
+      cosmos:
+        image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-latest
+        ports: ["8081:8081", "8082:8080"]
+    env:
+      APP_ENV: ci
+      PHOENIX_COLLECTOR_ENDPOINT: ""
+      COSMOS_ENDPOINT: http://localhost:8081/
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: Wait for the emulator
+        run: |
+          for _ in $(seq 1 60); do
+            if curl -fsS http://localhost:8082/ready; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - run: uv run python -m scripts.init_cosmos
+      - run: uv run pytest -m cosmos -v
+
+  # The image the compose stack and Azure run: builds with baked models, migrates and serves /health.
+  docker-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t taxlens:ci .
+      - name: Image size
+        run: docker image ls taxlens:ci --format 'taxlens:ci image size {{.Size}}' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Migrations run and the API becomes healthy
+        run: |
+          docker run -d --name api -p 8000:8000 -e PHOENIX_COLLECTOR_ENDPOINT= taxlens:ci \
+            sh -c "alembic upgrade head && exec uvicorn taxlens.main:app --host 0.0.0.0 --port 8000"
+          for _ in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/health; then exit 0; fi
+            sleep 2
+          done
+          docker logs api
+          exit 1
+      - name: Models are baked (they load with no network at all)
+        run: |
+          docker run --rm --network none taxlens:ci python -c "
+          from fastembed import SparseTextEmbedding, TextEmbedding
+          from taxlens.config import settings
+          TextEmbedding(settings.embedding_model, cache_dir=settings.fastembed_cache_path, local_files_only=True)
+          SparseTextEmbedding(settings.sparse_model, cache_dir=settings.fastembed_cache_path, local_files_only=True)
+          print('models load offline')"
