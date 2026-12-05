@@ -36,6 +36,8 @@ COPY taxlens ./taxlens
 COPY migrations ./migrations
 COPY data/sources.yaml ./data/sources.yaml
 COPY alembic.ini ./
+# Operator scripts: `docker compose exec api python -m scripts.create_user ...` (smoke test, setup)
+COPY scripts/create_user.py scripts/init_cosmos.py ./scripts/
 
 USER appuser
 
