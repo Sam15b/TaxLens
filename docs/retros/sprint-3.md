@@ -39,8 +39,10 @@ and reviews it, in under 10 minutes.
 > ready → user → token pass, and it stops with exit 1 at `/ask` with no LLM key, as designed). The
 > compose stack could not be started on the dev machine: Docker Hub's blob CDN and
 > mcr.microsoft.com both reset the connection, so neither the Python base image nor the Azurite /
-> Cosmos emulator images could be pulled. CI builds and boots the image and runs the Cosmos
-> contract tests on the emulator instead. The image size is in the `docker-image` job summary.
+> Cosmos emulator images could be pulled. CI covers both instead (PR #22): the `cosmos` job ran
+> the 30 repository contract and isolation tests on the vNext emulator (30 passed, none skipped),
+> and the `docker-image` job built the image, migrated, answered `/health` and loaded both
+> embedding models with networking switched off.
 
 ## Metrics
 
@@ -49,6 +51,7 @@ and reviews it, in under 10 minutes.
 | Unit tests | 879 (392 at the end of Sprint 2) |
 | All tests collected | 995 (44 deselected by default: `integration`, `cosmos`, `eval`) |
 | Repository contract tests | 18 × 3 backends (SQLite, Cosmos fake, Cosmos emulator) |
+| Docker image | 3.95 GB (the plan expected 2–3 GB; see below) |
 | Eval numbers | still pending: no keys (see Sprint 2) |
 
 ## What surprised us
@@ -63,6 +66,10 @@ and reviews it, in under 10 minutes.
 - **Windows PowerShell 5.1 adds a byte order mark to piped text.** The first smoke run created a
   user whose password started with a BOM. `create_user --password-stdin` now drops it, and the
   script sets a BOM-less output encoding.
+- **The image is 3.95 GB**, above the 2–3 GB the plan expected. The baked models are well under
+  1 GB, so most of it is the dependency tree (Presidio/spaCy, LlamaIndex, ONNX Runtime, the Azure
+  and LangChain SDKs). Day 24's cold-start work should measure the layers (`docker history`)
+  before trimming.
 - **Registries can be down for a whole sprint.** mcr.microsoft.com has been unreachable here since
   day 17; today Docker Hub's CDN was too. Moving the checks into CI was the only way to test the
   image and the emulator.
@@ -93,11 +100,12 @@ one issue per Sprint 4 day:
 
 | Day | Issue |
 |----:|-------|
-| 19 | Azure foundations: storage + queues, Event Grid, Cosmos DB free tier (6 containers), Key Vault, managed identity + roles |
-| 20 | Container Apps: API + indexer job |
-| 21 | CI: build, OIDC, deploy, smoke test |
-| 22 | CI eval gate + nightly eval |
-| 23 | Prove the gate + hardening |
-| 24 | Fixes from production, Sprint 4 demo |
+| 19 | #23 Azure foundations: storage + queues, Event Grid, Cosmos DB free tier (6 containers), Key Vault, managed identity + roles |
+| 20 | #24 Container Apps: API + indexer job |
+| 21 | #25 CI: build, OIDC, deploy, smoke test |
+| 22 | #26 CI eval gate + nightly eval |
+| 23 | #27 Prove the gate + hardening |
+| 24 | #28 Fixes from production, Sprint 4 demo |
+| — | #29 Live runs with API keys (everything above marked pending, Sprints 2–3) |
 
 The calculator stretch issues (#10 surcharge, #11 special-rate income) stay open.

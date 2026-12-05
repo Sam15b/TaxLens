@@ -653,9 +653,9 @@ shows a full `/ask` trace with token counts.
 > SQLite: point reads and patches inside the workspace partition, unique emails through claim items
 > instead of unique key policies, and a `schema_version` upgrade-on-read hook. The tests run on an
 > in-memory fake everywhere and on the Cosmos emulator in a CI job; `scripts/smoke.ps1` / `smoke.sh`
-> run the demo end to end. Still to do: the full compose run and the smoke test with keys (Docker
-> Hub and mcr.microsoft.com were unreachable from the dev machine; CI builds and boots the image),
-> the image size, and the Sprint 3 demo video.
+> run the demo end to end. CI ran the Cosmos tests on the emulator (30 passed) and built and booted
+> the image (3.95 GB). Still to do (#29): the full compose run and the smoke test with keys (Docker
+> Hub and mcr.microsoft.com were unreachable from the dev machine) and the Sprint 3 demo video.
 
 - [x] `security/pii.py` + `recognizers.py` + tests on synthetic data
 - [ ] Port the SIH Redact rules into `recognizers.py` with their original tests
