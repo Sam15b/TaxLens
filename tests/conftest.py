@@ -1,12 +1,18 @@
 """Shared fixtures.
 
-``repo`` is parametrised over Repository backends so the same contract tests run on each one.
-SQLite runs everywhere; the Cosmos DB backend joins the list once it exists.
+``repo`` is parametrised over Repository backends so the same contract tests run on each one:
+SQLite and the Cosmos repository on an in-memory fake run everywhere; ``cosmos`` (the real
+emulator: ``docker compose --profile cosmos up -d cosmos``, then ``uv run pytest -m cosmos``) is
+skipped when the emulator isn't reachable.
 """
 
 import os
+import urllib.error
+import urllib.request
+import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -25,11 +31,37 @@ from taxlens.api.deps import (  # noqa: E402
 from taxlens.main import create_app  # noqa: E402
 from taxlens.security.auth import create_access_token, hash_password  # noqa: E402
 from taxlens.storage.base import Repository  # noqa: E402
+from taxlens.storage.cosmos_repo import CosmosRepository  # noqa: E402
 from taxlens.storage.models import Membership, Scope, User, Workspace  # noqa: E402
 from taxlens.storage.sqlite_repo import SqliteRepository  # noqa: E402
-from tests.fakes import FakeBlobStore, FakeIngestQueue, FakeVectorStore  # noqa: E402
+from tests.fakes import (  # noqa: E402
+    FakeBlobStore,
+    FakeCosmosDatabase,
+    FakeIngestQueue,
+    FakeVectorStore,
+)
 
-REPOSITORY_BACKENDS = ["sqlite"]
+REPOSITORY_BACKENDS = ["sqlite", "cosmos-fake", pytest.param("cosmos", marks=pytest.mark.cosmos)]
+COSMOS_TEST_ENDPOINT = os.environ.get("COSMOS_TEST_ENDPOINT", "http://localhost:8081/")
+
+
+@pytest.fixture(scope="session")
+def cosmos_client() -> Iterator[Any]:
+    """A client for the local emulator; skips the test when it isn't running."""
+    from azure.cosmos import CosmosClient
+
+    from scripts.init_cosmos import EMULATOR_KEY
+
+    try:
+        urllib.request.urlopen(COSMOS_TEST_ENDPOINT, timeout=3)  # noqa: S310 - fixed local URL
+    except urllib.error.HTTPError:
+        pass  # the emulator answered (e.g. 401 without a signed request)
+    except OSError:
+        pytest.skip(f"Cosmos DB emulator not reachable at {COSMOS_TEST_ENDPOINT}")
+    key = os.environ.get("COSMOS_KEY") or EMULATOR_KEY
+    client = CosmosClient(COSMOS_TEST_ENDPOINT, credential=key)
+    yield client
+    client.close()
 
 
 @pytest.fixture(params=REPOSITORY_BACKENDS)
@@ -38,8 +70,18 @@ def repo(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Repository]
         sqlite_repo = SqliteRepository(tmp_path / "taxlens.db", migrate=True)
         yield sqlite_repo
         sqlite_repo.dispose()
-    else:  # pragma: no cover - future backends
-        pytest.skip(f"backend {request.param} not available")
+    elif request.param == "cosmos-fake":
+        yield CosmosRepository(FakeCosmosDatabase())  # type: ignore[arg-type]
+    else:  # a throwaway database per test on the emulator
+        from scripts.init_cosmos import create_containers
+
+        client = request.getfixturevalue("cosmos_client")
+        name = f"taxlens-test-{uuid.uuid4().hex[:12]}"
+        database = create_containers(client, name)
+        try:
+            yield CosmosRepository(database)
+        finally:
+            client.delete_database(name)
 
 
 @pytest.fixture

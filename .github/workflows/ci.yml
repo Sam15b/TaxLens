@@ -37,6 +37,33 @@ jobs:
       - run: uv run mypy taxlens
       - run: uv run pytest --cov=taxlens --cov-report=term
 
+  # Repository contract tests on the Cosmos DB Linux emulator (HTTP, a throwaway database per test).
+  cosmos:
+    runs-on: ubuntu-latest
+    services:
+      cosmos:
+        image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-latest
+        ports: ["8081:8081", "8082:8080"]
+    env:
+      APP_ENV: ci
+      PHOENIX_COLLECTOR_ENDPOINT: ""
+      COSMOS_ENDPOINT: http://localhost:8081/
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: Wait for the emulator
+        run: |
+          for _ in $(seq 1 60); do
+            if curl -fsS http://localhost:8082/ready; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - run: uv run python -m scripts.init_cosmos
+      - run: uv run pytest -m cosmos -v
+
   # The image the compose stack and Azure run: builds with baked models, migrates and serves /health.
   docker-image:
     runs-on: ubuntu-latest
