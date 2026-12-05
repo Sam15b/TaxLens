@@ -39,6 +39,14 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def iso_timestamp(value: datetime) -> str:
+    """Fixed-width UTC ISO-8601, so string order equals time order (SQLite columns, Cosmos items).
+
+    Pydantic drops a zero microsecond part ("...:05Z" vs "...:05.5Z"), which sorts wrongly as text.
+    """
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
+
+
 def new_id() -> str:
     return str(uuid4())
 

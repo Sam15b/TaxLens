@@ -7,7 +7,7 @@
 """
 
 from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -21,9 +21,19 @@ from taxlens.storage.base import (
     AlreadyExistsError,
     NotFoundError,
     RepositoryError,
+    check_document_id,
+    clamp_limit,
 )
 from taxlens.storage.migrations import upgrade_to_head
-from taxlens.storage.models import AuditEvent, Document, Membership, User, Workspace, utcnow
+from taxlens.storage.models import (
+    AuditEvent,
+    Document,
+    Membership,
+    User,
+    Workspace,
+    iso_timestamp,
+    utcnow,
+)
 from taxlens.storage.tables import (
     audit_log,
     documents,
@@ -32,8 +42,6 @@ from taxlens.storage.tables import (
     users,
     workspaces,
 )
-
-MAX_LIST_LIMIT = 500
 
 
 def _set_sqlite_pragmas(dbapi_connection: Any, _record: Any) -> None:
@@ -44,17 +52,12 @@ def _set_sqlite_pragmas(dbapi_connection: Any, _record: Any) -> None:
     cursor.close()
 
 
-def _timestamp(value: datetime) -> str:
-    """Fixed-width UTC ISO-8601 so string order equals time order."""
-    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
-
-
 def _to_row(model: BaseModel, table: sa.Table) -> dict[str, Any]:
     columns = set(table.columns.keys())
     row: dict[str, Any] = {}
     for key, value in model.model_dump().items():
         if key in columns:
-            row[key] = _timestamp(value) if isinstance(value, datetime) else value
+            row[key] = iso_timestamp(value) if isinstance(value, datetime) else value
     return row
 
 
@@ -145,6 +148,7 @@ class SqliteRepository:
 
     # ── documents (always scoped by workspace_id) ────────────────────
     def create_document(self, document: Document) -> None:
+        check_document_id(document)
         self._insert(documents, document, f"document {document.id}")
 
     def get_document(self, workspace_id: str, document_id: str) -> Document | None:
@@ -168,7 +172,7 @@ class SqliteRepository:
         # Re-validate the merged document so bad values (e.g. unknown status) never reach the DB.
         updated = Document.model_validate({**current.model_dump(), **fields, "updated_at": stamp})
         changes = {name: getattr(updated, name) for name in fields}
-        changes["updated_at"] = _timestamp(updated.updated_at)
+        changes["updated_at"] = iso_timestamp(updated.updated_at)
         with self.engine.begin() as conn:
             conn.execute(
                 documents.update()
@@ -182,7 +186,7 @@ class SqliteRepository:
             sa.select(documents)
             .where(documents.c.workspace_id == workspace_id)
             .order_by(documents.c.created_at.desc())
-            .limit(_clamp(limit))
+            .limit(clamp_limit(limit))
         )
         return [Document.model_validate(r) for r in rows]
 
@@ -204,10 +208,6 @@ class SqliteRepository:
             sa.select(audit_log)
             .where(audit_log.c.workspace_id == workspace_id)
             .order_by(audit_log.c.at.desc())
-            .limit(_clamp(limit))
+            .limit(clamp_limit(limit))
         )
         return [AuditEvent.model_validate(r) for r in rows]
-
-
-def _clamp(limit: int) -> int:
-    return max(1, min(limit, MAX_LIST_LIMIT))
