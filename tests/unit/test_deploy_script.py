@@ -19,6 +19,9 @@ from taxlens.storage.cosmos_repo import CONTAINERS
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "infra" / "deploy.sh"
 FAKE_AZ = ROOT / "tests" / "fixtures" / "fake_az.py"
+API_KEY_VARS = ("GOOGLE_API_KEY", "GROQ_API_KEY", "PINECONE_API_KEY", "LANGSMITH_API_KEY")
+API_KEYS = {var: f"sk-{var.lower()}-0123456789abcdef" for var in API_KEY_VARS}
+ROTATED = API_KEYS["GROQ_API_KEY"] + "-rotated"
 MUTATING = {"create", "set", "register", "recover", "update", "delete", "upload"}
 
 
@@ -69,9 +72,10 @@ class Deploy:
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
         python = Path(sys.executable).as_posix()
-        fake = bin_dir / "az"
+        fake = bin_dir / "az"  # -I -S: stdlib only, and a faster start (it runs per az call)
         fake.write_text(
-            f'#!/usr/bin/env bash\nexec "{python}" "{FAKE_AZ.as_posix()}" "$@"\n', newline="\n"
+            f'#!/usr/bin/env bash\nexec "{python}" -I -S "{FAKE_AZ.as_posix()}" "$@"\n',
+            newline="\n",
         )
         fake.chmod(0o755)
         self.config = tmp / "config.env"
@@ -83,6 +87,9 @@ class Deploy:
             "RETRY_WAIT": "0",
             "FAKE_AZ_STATE": self.state.as_posix(),
             "FAKE_AZ_LOG": (tmp / "calls.jsonl").as_posix(),
+            # Not from the developer's shell: each test says which keys it has.
+            **dict.fromkeys(API_KEY_VARS, ""),
+            "COSMOS_FREE_TIER": "",
         }
 
     def __call__(self, *steps: str, **env: str) -> Run:
@@ -105,9 +112,39 @@ def deploy(tmp_path: Path) -> Deploy:
     return Deploy(tmp_path)
 
 
-def test_first_run_provisions_storage(deploy: Deploy) -> None:
-    run = deploy()
-    assert run.code == 0, run.output
+@dataclass
+class Provisioned:
+    """A full run on an empty subscription, the secrets it stored, and a second full run."""
+
+    first: Run
+    secrets: dict[str, str]
+    second: Run
+
+
+def secrets(deploy: Deploy) -> dict[str, str]:
+    state = json.loads(deploy.state.read_text(encoding="utf-8"))
+    prefix = "keyvault secret|"
+    return {v["name"]: v["value"] for k, v in state["resources"].items() if k.startswith(prefix)}
+
+
+@pytest.fixture(scope="module")
+def provisioned(tmp_path_factory: pytest.TempPathFactory) -> Provisioned:
+    """Shared: every az call starts a process, which is slow on Windows."""
+    deploy = Deploy(tmp_path_factory.mktemp("deploy"))
+    first = deploy(**API_KEYS)
+    assert first.code == 0, first.output
+    stored = secrets(deploy)
+    second = deploy(**API_KEYS)
+    assert second.code == 0, second.output
+    return Provisioned(first, stored, second)
+
+
+def flag(call: list[str], name: str) -> str:
+    return call[call.index(name) + 1]
+
+
+def test_first_run_provisions_storage(provisioned: Provisioned) -> None:
+    run = provisioned.first
     assert len(run.created("storage", "account")) == 1
     assert [c[c.index("-n") + 1] for c in run.created("storage", "container")] == ["documents"]
     assert [c[c.index("-n") + 1] for c in run.created("storage", "queue")] == [
@@ -120,11 +157,8 @@ def test_first_run_provisions_storage(deploy: Deploy) -> None:
     assert account[account.index("--allow-blob-public-access") + 1] == "false"
 
 
-def test_second_run_changes_nothing(deploy: Deploy) -> None:
-    assert deploy().code == 0
-    again = deploy()
-    assert again.code == 0, again.output
-    assert again.mutations() == []
+def test_second_run_changes_nothing(provisioned: Provisioned) -> None:
+    assert provisioned.second.mutations() == []
 
 
 def test_only_the_named_steps_run(deploy: Deploy) -> None:
@@ -154,10 +188,8 @@ def test_missing_config_is_refused(deploy: Deploy) -> None:
     assert run.code != 0 and "config.env.example" in run.output
 
 
-def test_public_uploads_are_routed_to_the_ingest_queue(deploy: Deploy) -> None:
-    run = deploy()
-    assert run.code == 0, run.output
-    [sub] = run.created("eventgrid", "event-subscription")
+def test_public_uploads_are_routed_to_the_ingest_queue(provisioned: Provisioned) -> None:
+    [sub] = provisioned.first.created("eventgrid", "event-subscription")
     assert sub[sub.index("--endpoint") + 1].endswith("/queueservices/default/queues/ingest-jobs")
     assert sub[sub.index("--included-event-types") + 1] == "Microsoft.Storage.BlobCreated"
     subject = sub[sub.index("--subject-begins-with") + 1]
@@ -165,7 +197,7 @@ def test_public_uploads_are_routed_to_the_ingest_queue(deploy: Deploy) -> None:
 
 
 def test_check_eventgrid_finds_and_cleans_up_its_probe(deploy: Deploy) -> None:
-    assert deploy().code == 0
+    assert deploy("providers", "storage", "eventgrid").code == 0
     run = deploy("check-eventgrid")
     assert run.code == 0, run.output
     assert "the event arrived" in run.output
@@ -182,14 +214,8 @@ def test_check_eventgrid_fails_without_the_subscription(deploy: Deploy) -> None:
     ]
 
 
-def flag(call: list[str], name: str) -> str:
-    return call[call.index(name) + 1]
-
-
-def test_cosmos_containers_are_the_repository_layout(deploy: Deploy) -> None:
-    run = deploy()
-    assert run.code == 0, run.output
-    created = run.created("cosmosdb", "sql", "container")
+def test_cosmos_containers_are_the_repository_layout(provisioned: Provisioned) -> None:
+    created = provisioned.first.created("cosmosdb", "sql", "container")
     assert {flag(c, "-n"): flag(c, "--partition-key-path") for c in created} == CONTAINERS
     assert len(created) == len(CONTAINERS) == 6
     assert not any("--unique-key-policy" in c for c in created)
@@ -230,3 +256,46 @@ def test_cosmos_refuses_a_changed_partition_key(deploy: Deploy) -> None:
     deploy.state.write_text(json.dumps(state), encoding="utf-8")
     run = deploy("cosmos")
     assert run.code != 0 and "partitioned by /email, not /id" in run.output
+
+
+def test_key_vault_holds_every_secret_and_never_shows_one(provisioned: Provisioned) -> None:
+    run = provisioned.first
+    [vault] = run.created("keyvault")
+    assert flag(vault, "--enable-rbac-authorization") == "true"
+    stored = provisioned.secrets
+    assert sorted(stored) == sorted(
+        ["jwt-secret", "google-api-key", "groq-api-key", "pinecone-api-key"]
+        + ["langsmith-api-key", "storage-conn"]
+    )
+    assert stored["groq-api-key"] == API_KEYS["GROQ_API_KEY"]
+    assert len(stored["jwt-secret"].encode()) >= 32
+    assert "AccountKey=" in stored["storage-conn"]
+    for both in (provisioned.first, provisioned.second):
+        argv = json.dumps(both.calls)
+        for value in stored.values():
+            assert value not in argv and value not in both.output
+
+
+def test_jwt_secret_is_generated_once(provisioned: Provisioned) -> None:
+    sets = [flag(c, "-n") for c in provisioned.second.mutations()]
+    assert "jwt-secret" not in sets
+    assert "jwt-secret kept" in provisioned.second.output
+
+
+def test_a_changed_key_is_updated(deploy: Deploy) -> None:
+    assert deploy("providers", "storage", "keyvault", **API_KEYS).code == 0
+    run = deploy("keyvault", **{**API_KEYS, "GROQ_API_KEY": ROTATED})
+    assert run.code == 0, run.output
+    assert [flag(c, "-n") for c in run.mutations()] == ["groq-api-key"]
+    assert "groq-api-key updated" in run.output
+    assert secrets(deploy)["groq-api-key"] == ROTATED
+
+
+def test_missing_keys_are_reported_and_kept_once_stored(deploy: Deploy) -> None:
+    run = deploy("providers", "storage", "keyvault", GROQ_API_KEY=API_KEYS["GROQ_API_KEY"])
+    assert run.code == 0, run.output
+    assert "GOOGLE_API_KEY PINECONE_API_KEY LANGSMITH_API_KEY" in run.output
+    assert "groq-api-key" in secrets(deploy) and "google-api-key" not in secrets(deploy)
+    later = deploy("keyvault")  # GROQ_API_KEY no longer set: the stored key stays
+    assert "groq-api-key kept" in later.output
+    assert secrets(deploy)["groq-api-key"] == API_KEYS["GROQ_API_KEY"]

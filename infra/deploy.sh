@@ -5,7 +5,7 @@
 #   infra/deploy.sh                 every step below, in order
 #   infra/deploy.sh storage         only the steps named
 #
-# Steps: providers storage eventgrid cosmos summary
+# Steps: providers storage eventgrid cosmos keyvault summary
 #   check-eventgrid  (not in the default run) uploads a probe file to documents/public/, waits for
 #                    its message on ingest-jobs, then deletes both. Run it before the indexer job
 #                    exists (day 20), or the job may take the message first.
@@ -62,6 +62,16 @@ COSMOS_CONTAINERS=(
   audit_log:/workspace_id
 )
 
+KV=${KV:-kv-taxlens-$SUFFIX}
+# Vault secret:environment variable it comes from. jwt-secret is generated in the vault and
+# storage-conn is read from the storage account, so neither needs a variable.
+KV_API_KEYS=(
+  google-api-key:GOOGLE_API_KEY
+  groq-api-key:GROQ_API_KEY
+  pinecone-api-key:PINECONE_API_KEY
+  langsmith-api-key:LANGSMITH_API_KEY
+)
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
@@ -113,6 +123,7 @@ ensure_role() {
 }
 
 st_id() { azv storage account show -n "$ST" -g "$RG" --query id -o tsv; }
+kv_id() { azv keyvault show -n "$KV" --query id -o tsv; }
 
 # ── Steps ───────────────────────────────────────────────────────────
 step_providers() {
@@ -270,6 +281,73 @@ step_cosmos() {
   done
 }
 
+# put_secret <name> <value>: stores the value unless the vault already holds it. The value goes
+# through a private temp file, never a command line (other processes can read those) or the output.
+put_secret() {
+  local name=$1 value=$2 current file="$TMP/secret"
+  current=$(azv keyvault secret show --vault-name "$KV" -n "$name" --query value -o tsv 2>/dev/null) ||
+    current=
+  if [[ -n $current && $current == "$value" ]]; then
+    ok "$name unchanged"
+    return 0
+  fi
+  (
+    umask 077
+    printf '%s' "$value" >"$file"
+  )
+  az keyvault secret set --vault-name "$KV" -n "$name" --file "$(winpath "$file")" --encoding utf-8 -o none
+  rm -f "$file"
+  if [[ -n $current ]]; then ok "$name updated"; else ok "$name stored"; fi
+}
+
+step_keyvault() {
+  log "Key Vault $KV and its secrets"
+  local deleted scope spec name var conn missing=()
+  if found keyvault show -n "$KV"; then
+    ok "$KV exists"
+  else
+    # A deleted vault keeps its name for the retention period: recover it instead of failing.
+    deleted=$(azv keyvault list-deleted --resource-type vault --query "[?name=='$KV'].name" -o tsv)
+    if [[ -n $deleted ]]; then
+      az keyvault recover -n "$KV" -o none
+      ok "recovered the soft-deleted $KV"
+    else
+      az keyvault create -n "$KV" -g "$RG" -l "$LOC" --enable-rbac-authorization true \
+        --retention-days 7 -o none
+      ok "created $KV (RBAC mode)"
+    fi
+  fi
+  load_me
+  scope=$(kv_id)
+  ensure_role "$ME" User "Key Vault Secrets Officer" "$scope"
+  retry 12 az keyvault secret list --vault-name "$KV" -o none || die "no access to $KV's secrets yet"
+
+  # Generated once: replacing it would sign every user out.
+  if found keyvault secret show --vault-name "$KV" -n jwt-secret; then
+    ok "jwt-secret kept"
+  else
+    put_secret jwt-secret "$(head -c 48 /dev/urandom | base64 | tr -d '\n')"
+  fi
+  for spec in "${KV_API_KEYS[@]}"; do
+    name=${spec%%:*}
+    var=${spec#*:}
+    if [[ -n ${!var:-} ]]; then
+      put_secret "$name" "${!var}"
+    elif found keyvault secret show --vault-name "$KV" -n "$name"; then
+      ok "$name kept ($var is not set)"
+    else
+      missing+=("$var")
+    fi
+  done
+  # The KEDA queue scaler of the indexer job (day 20) authenticates with a connection string.
+  conn=$(azv storage account show-connection-string -n "$ST" -g "$RG" --query connectionString -o tsv)
+  put_secret storage-conn "$conn"
+  if ((${#missing[@]})); then
+    warn "not stored, because these variables are empty: ${missing[*]}. Export them and run" \
+      "'infra/deploy.sh keyvault' again before day 20: the Container Apps reference every secret."
+  fi
+}
+
 step_summary() {
   log "Resources in $RG"
   az resource list -g "$RG" -o table
@@ -280,10 +358,14 @@ step_summary() {
   fi
   printf '  AZURE_STORAGE_ACCOUNT_URL=https://%s.blob.core.windows.net\n' "$ST"
   printf '  AZURE_STORAGE_QUEUE_URL=https://%s.queue.core.windows.net\n' "$ST"
+  if found keyvault show -n "$KV"; then
+    printf '  Key Vault secrets (names only): https://%s.vault.azure.net/secrets\n' "$KV"
+    az keyvault secret list --vault-name "$KV" --query "[].name" -o tsv | sed 's/^/    /'
+  fi
 }
 
 # ── Main ────────────────────────────────────────────────────────────
-ALL_STEPS=(providers storage eventgrid cosmos summary)
+ALL_STEPS=(providers storage eventgrid cosmos keyvault summary)
 STEPS=("$@")
 ((${#STEPS[@]})) || STEPS=("${ALL_STEPS[@]}")
 for step in "${STEPS[@]}"; do
