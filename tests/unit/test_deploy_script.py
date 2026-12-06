@@ -150,3 +150,31 @@ def test_missing_config_is_refused(deploy: Deploy) -> None:
     deploy.config.unlink()
     run = deploy()
     assert run.code != 0 and "config.env.example" in run.output
+
+
+def test_public_uploads_are_routed_to_the_ingest_queue(deploy: Deploy) -> None:
+    run = deploy()
+    assert run.code == 0, run.output
+    [sub] = run.created("eventgrid", "event-subscription")
+    assert sub[sub.index("--endpoint") + 1].endswith("/queueservices/default/queues/ingest-jobs")
+    assert sub[sub.index("--included-event-types") + 1] == "Microsoft.Storage.BlobCreated"
+    subject = sub[sub.index("--subject-begins-with") + 1]
+    assert subject == "/blobServices/default/containers/documents/blobs/public/"
+
+
+def test_check_eventgrid_finds_and_cleans_up_its_probe(deploy: Deploy) -> None:
+    assert deploy().code == 0
+    run = deploy("check-eventgrid")
+    assert run.code == 0, run.output
+    assert "the event arrived" in run.output
+    deleted = [command(c) for c in run.calls if command(c)[-1] == "delete"]
+    assert deleted == [["storage", "message", "delete"], ["storage", "blob", "delete"]]
+
+
+def test_check_eventgrid_fails_without_the_subscription(deploy: Deploy) -> None:
+    assert deploy("providers", "storage").code == 0
+    run = deploy("check-eventgrid", RETRY_WAIT="0", PROBE_WAIT="0")
+    assert run.code != 0 and "no event for public/_probe-" in run.output
+    assert [command(c) for c in run.calls if command(c)[-1] == "delete"] == [
+        ["storage", "blob", "delete"]
+    ]

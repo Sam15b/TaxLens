@@ -11,6 +11,7 @@ FAKE_AZ_FREE_TIER_USED (the name of another free-tier Cosmos account, if any).
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -112,6 +113,26 @@ def run(argv: list[str], state: dict[str, Any]) -> tuple[int, str]:
         return 0, ""
     if path == ["storage", "account", "check-name"]:
         return 0, "true"
+
+    # ── Blobs and queue messages (Event Grid delivers public/ uploads Base64-encoded) ──
+    if path == ["storage", "blob", "upload"]:
+        state.setdefault("blobs", []).append(flags["-n"])
+        return 0, ""
+    if path == ["storage", "blob", "delete"]:
+        state["blobs"].remove(flags["-n"])
+        return 0, ""
+    if path == ["storage", "message", "get"]:
+        routed = any(k.startswith("eventgrid event-subscription|") for k in resources)
+        rows = []
+        for i, blob in enumerate(state.get("blobs", [])):
+            if routed and blob.startswith("public/") and f"msg-{i}" not in state.get("deleted", []):
+                event = {"subject": f"/blobServices/default/containers/documents/blobs/{blob}"}
+                content = base64.b64encode(json.dumps(event).encode()).decode()
+                rows.append(f"msg-{i}\treceipt-{i}\t{content}")
+        return 0, "\n".join(rows)
+    if path == ["storage", "message", "delete"]:
+        state.setdefault("deleted", []).append(flags["--id"])
+        return 0, ""
     if group in ("role assignment", "cosmosdb sql role assignment") and verb == "list":
         rows = [a for a in state.get(group, []) if matches(str(query), a)]
         if group == "role assignment":

@@ -5,7 +5,10 @@
 #   infra/deploy.sh                 every step below, in order
 #   infra/deploy.sh storage         only the steps named
 #
-# Steps: providers storage summary
+# Steps: providers storage eventgrid summary
+#   check-eventgrid  (not in the default run) uploads a probe file to documents/public/, waits for
+#                    its message on ingest-jobs, then deletes both. Run it before the indexer job
+#                    exists (day 20), or the job may take the message first.
 #
 # Every step looks before it creates, so the script is safe to run again: a re-run only adds what is
 # missing. Names come from infra/config.env (copy infra/config.env.example; it is gitignored).
@@ -18,6 +21,7 @@ export MSYS_NO_PATHCONV=1
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CONFIG=${CONFIG:-$HERE/config.env}
 RETRY_WAIT=${RETRY_WAIT:-15}
+PROBE_WAIT=${PROBE_WAIT:-5}
 
 log() { printf '\n== %s\n' "$*"; }
 ok() { printf '   %s\n' "$*"; }
@@ -41,6 +45,7 @@ ST=${ST:-sttaxlens$SUFFIX}
 BLOB_CONTAINER=documents
 INGEST_QUEUE=ingest-jobs
 POISON_QUEUE=ingest-poison
+EVENT_SUBSCRIPTION=blob-created-to-queue
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -161,6 +166,51 @@ step_storage() {
   retry 12 ensure_queue "$POISON_QUEUE" || die "could not create queue $POISON_QUEUE"
 }
 
+step_eventgrid() {
+  log "Event Grid: BlobCreated under $BLOB_CONTAINER/public/ -> queue $INGEST_QUEUE"
+  local source
+  source=$(st_id)
+  if found eventgrid event-subscription show --name "$EVENT_SUBSCRIPTION" --source-resource-id "$source"; then
+    ok "$EVENT_SUBSCRIPTION exists"
+  else
+    # Creating a subscription on the account also creates its system topic. Only the public corpus
+    # is routed: client uploads go through POST /ingest, which queues its own job.
+    az eventgrid event-subscription create --name "$EVENT_SUBSCRIPTION" --source-resource-id "$source" \
+      --endpoint-type storagequeue --endpoint "$source/queueservices/default/queues/$INGEST_QUEUE" \
+      --included-event-types Microsoft.Storage.BlobCreated \
+      --subject-begins-with "/blobServices/default/containers/$BLOB_CONTAINER/blobs/public/" -o none
+    ok "created $EVENT_SUBSCRIPTION"
+  fi
+}
+
+step_check_eventgrid() {
+  log "Check: an upload to $BLOB_CONTAINER/public/ reaches $INGEST_QUEUE"
+  local probe file="$TMP/probe.txt" attempt id receipt content
+  probe="public/_probe-$(date +%s).txt"
+  printf 'taxlens event grid probe\n' >"$file"
+  az storage blob upload --account-name "$ST" -c "$BLOB_CONTAINER" -n "$probe" -f "$(winpath "$file")" \
+    --auth-mode login --overwrite -o none
+  ok "uploaded $probe"
+  for attempt in $(seq 1 20); do
+    # get, not peek: deleting a message needs its pop receipt. Messages that aren't ours become
+    # visible again after 30 s. Event Grid writes each event Base64-encoded.
+    while IFS=$'\t' read -r id receipt content; do
+      [[ -n $id ]] || continue
+      if printf '%s' "$content" | base64 -d 2>/dev/null | grep -q "$probe"; then
+        az storage message delete --account-name "$ST" -q "$INGEST_QUEUE" --id "$id" \
+          --pop-receipt "$receipt" --auth-mode login -o none
+        az storage blob delete --account-name "$ST" -c "$BLOB_CONTAINER" -n "$probe" --auth-mode login -o none
+        ok "the event arrived (attempt $attempt); deleted the message and the probe blob"
+        return 0
+      fi
+    done < <(azv storage message get --account-name "$ST" -q "$INGEST_QUEUE" --auth-mode login \
+      --num-messages 32 --visibility-timeout 30 --query "[].[id, popReceipt, content]" -o tsv)
+    sleep "$PROBE_WAIT"
+  done
+  az storage blob delete --account-name "$ST" -c "$BLOB_CONTAINER" -n "$probe" --auth-mode login -o none
+  die "no event for $probe after $((20 * PROBE_WAIT)) s: check the subscription with az eventgrid event-subscription show"
+}
+
 step_summary() {
   log "Resources in $RG"
   az resource list -g "$RG" -o table
@@ -170,11 +220,12 @@ step_summary() {
 }
 
 # ── Main ────────────────────────────────────────────────────────────
-ALL_STEPS=(providers storage summary)
+ALL_STEPS=(providers storage eventgrid summary)
 STEPS=("$@")
 ((${#STEPS[@]})) || STEPS=("${ALL_STEPS[@]}")
 for step in "${STEPS[@]}"; do
-  declare -F "step_${step//-/_}" >/dev/null || die "unknown step '$step' (steps: ${ALL_STEPS[*]})"
+  declare -F "step_${step//-/_}" >/dev/null ||
+    die "unknown step '$step' (steps: ${ALL_STEPS[*]} check-eventgrid)"
 done
 
 SUBSCRIPTION=$(azv account show --query name -o tsv) || die "not signed in: run az login"
