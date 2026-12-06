@@ -35,8 +35,11 @@ names, phone numbers) **before** any text reaches an LLM.
 > `POST /review` returns masked findings that cite the public corpus. Day 18: `docker compose up`
 > runs the whole stack (models baked into the image, migrations on start, health checks), the
 > Cosmos DB repository passes the same contract tests as SQLite (on the emulator in CI), and a
-> smoke script runs the demo end to end. Next: Sprint 4, deploying to Azure
-> ([progress](docs/04-build-guide.md#week-3--security-review-redact-docker)).
+> smoke script runs the demo end to end. Sprint 4, day 19: `infra/deploy.sh` provisions the
+> Azure foundations (storage + queues, Event Grid, free-tier Cosmos DB, Key Vault, a managed
+> identity with data-plane roles) and is safe to re-run; it's tested against a fake `az`, and the
+> first real run is still to do. Next: day 20, the API and indexer on Container Apps
+> ([progress](docs/04-build-guide.md#week-4--azure--cicd-with-the-eval-gate)).
 
 ## Why it's interesting
 

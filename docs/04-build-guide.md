@@ -750,9 +750,21 @@ set is refused or neutralised; `docker compose up` gives a working stack.
 
 ### Tasks
 
-- [ ] `infra/deploy.sh`: RG, Storage (container + 2 queues), Event Grid subscription, Cosmos DB
-      (free tier, containers, data-plane RBAC), Key Vault, managed identity, Container Apps env,
-      API app, indexer job
+> **Progress (2026-12-06):** Sprint 4 day 19 is done: `infra/deploy.sh` provisions the Azure
+> foundations in named, re-runnable steps (it looks before every create): the resource group,
+> storage with the `documents` container and both queues, the Event Grid subscription that sends
+> `documents/public/` uploads to `ingest-jobs`, the free-tier Cosmos DB account with the six
+> `cosmos_repo.CONTAINERS` on 1000 shared RU/s, an RBAC-mode Key Vault holding the six secrets,
+> and the `id-taxlens` identity with Storage, Key Vault and Cosmos data roles (append-only on
+> `audit_log`). A test runs the script twice against a fake `az` and checks that the second run
+> changes nothing; CI shellchecks it. Still to do (#29): the first real run against a
+> subscription (`az login`, `check-eventgrid`, the Data Explorer and role-assignment checks), the
+> budget alert, and the cost notes; the Container Apps half of the script is day 20.
+
+- [x] `infra/deploy.sh`, part 1: RG, Storage (container + 2 queues), Event Grid subscription,
+      Cosmos DB (free tier, containers, data-plane RBAC), Key Vault, managed identity (written and
+      tested against a fake `az`; the first real run is still to do)
+- [ ] `infra/deploy.sh`, part 2: Container Apps env, API app, indexer job
 - [ ] Pinecone indexes `taxlens-ci` and `taxlens-prod`; API key in Key Vault
 - [ ] Storage, Cosmos and Key Vault clients use `DefaultAzureCredential` when no key/connection string is set
 - [ ] GitHub OIDC federated credential (no Azure secrets in GitHub)
