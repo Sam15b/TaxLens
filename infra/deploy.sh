@@ -5,7 +5,7 @@
 #   infra/deploy.sh                 every step below, in order
 #   infra/deploy.sh storage         only the steps named
 #
-# Steps: providers storage eventgrid cosmos keyvault summary
+# Steps: providers storage eventgrid cosmos keyvault identity summary
 #   check-eventgrid  (not in the default run) uploads a probe file to documents/public/, waits for
 #                    its message on ingest-jobs, then deletes both. Run it before the indexer job
 #                    exists (day 20), or the job may take the message first.
@@ -61,6 +61,10 @@ COSMOS_CONTAINERS=(
   documents:/workspace_id
   audit_log:/workspace_id
 )
+
+ID=${ID:-id-taxlens}
+# Cosmos DB Built-in Data Contributor (read, write, delete items).
+COSMOS_CONTRIBUTOR=00000000-0000-0000-0000-000000000002
 
 KV=${KV:-kv-taxlens-$SUFFIX}
 # Vault secret:environment variable it comes from. jwt-secret is generated in the vault and
@@ -348,6 +352,74 @@ step_keyvault() {
   fi
 }
 
+# cosmos_role_definition <json file>: the id of the custom role the file defines, created if missing.
+cosmos_role_definition() {
+  local file=$1 name id
+  name=$(sed -n 's/.*"RoleName": *"\([^"]*\)".*/\1/p' "$file")
+  id=$(azv cosmosdb sql role definition list -a "$COSMOS" -g "$RG" \
+    --query "[?roleName=='$name'].name | [0]" -o tsv)
+  if [[ -z $id ]]; then
+    id=$(azv cosmosdb sql role definition create -a "$COSMOS" -g "$RG" -b "@$(winpath "$file")" \
+      --query name -o tsv)
+    ok "created role $name" >&2
+  else
+    # Existing definitions aren't compared with the file: after editing it, run
+    # az cosmosdb sql role definition update with the role's id added to the body.
+    ok "role $name exists" >&2
+  fi
+  printf '%s' "$id"
+}
+
+# ensure_cosmos_role <principal id> <role definition id> <scope inside the account, e.g. /dbs/x>
+ensure_cosmos_role() {
+  local pid=$1 role=$2 scope=$3 suffix n
+  # Listed scopes are full ARM ids that end with the account name and then the scope.
+  suffix="/$COSMOS${scope%/}"
+  n=$(azv cosmosdb sql role assignment list -a "$COSMOS" -g "$RG" \
+    --query "length([?principalId=='$pid' && ends_with(roleDefinitionId, '/$role') && ends_with(scope, '$suffix')])" \
+    -o tsv)
+  if [[ $n == 0 ]]; then
+    az cosmosdb sql role assignment create -a "$COSMOS" -g "$RG" --role-definition-id "$role" \
+      --principal-id "$pid" --scope "$scope" -o none
+    ok "assigned Cosmos role $role on $scope"
+  else
+    ok "Cosmos role $role on $scope already assigned"
+  fi
+}
+
+step_identity() {
+  log "Managed identity $ID and its data roles"
+  local principal storage vault spec name audit metadata
+  if found identity show -n "$ID" -g "$RG"; then
+    ok "$ID exists"
+  else
+    az identity create -n "$ID" -g "$RG" -l "$LOC" -o none
+    ok "created $ID"
+  fi
+  principal=$(azv identity show -n "$ID" -g "$RG" --query principalId -o tsv)
+  storage=$(st_id)
+  vault=$(kv_id)
+  ensure_role "$principal" ServicePrincipal "Storage Blob Data Contributor" "$storage"
+  ensure_role "$principal" ServicePrincipal "Storage Queue Data Contributor" "$storage"
+  ensure_role "$principal" ServicePrincipal "Key Vault Secrets User" "$vault"
+
+  # Cosmos DB data plane: read/write on every container but audit_log, which only gets
+  # create + read (the append-only role), so the app can't rewrite or delete audit events.
+  for spec in "${COSMOS_CONTAINERS[@]}"; do
+    name=${spec%%:*}
+    [[ $name == audit_log ]] && continue
+    ensure_cosmos_role "$principal" "$COSMOS_CONTRIBUTOR" "/dbs/$COSMOS_DATABASE/colls/$name"
+  done
+  audit=$(cosmos_role_definition "$HERE/audit-role.json")
+  ensure_cosmos_role "$principal" "$audit" "/dbs/$COSMOS_DATABASE/colls/audit_log"
+  # The SDK reads the account's metadata when it connects, which container-scoped roles don't cover.
+  metadata=$(cosmos_role_definition "$HERE/metadata-role.json")
+  ensure_cosmos_role "$principal" "$metadata" /
+  # You, account-wide, so scripts/create_user.py works with your az login.
+  load_me
+  ensure_cosmos_role "$ME" "$COSMOS_CONTRIBUTOR" /
+}
+
 step_summary() {
   log "Resources in $RG"
   az resource list -g "$RG" -o table
@@ -358,6 +430,14 @@ step_summary() {
   fi
   printf '  AZURE_STORAGE_ACCOUNT_URL=https://%s.blob.core.windows.net\n' "$ST"
   printf '  AZURE_STORAGE_QUEUE_URL=https://%s.queue.core.windows.net\n' "$ST"
+  if found identity show -n "$ID" -g "$RG"; then
+    printf '  AZURE_CLIENT_ID=%s\n' "$(azv identity show -n "$ID" -g "$RG" --query clientId -o tsv)"
+  fi
+  if found cosmosdb show -n "$COSMOS" -g "$RG"; then
+    printf '  Cosmos DB data-plane role assignments:\n'
+    az cosmosdb sql role assignment list -a "$COSMOS" -g "$RG" \
+      --query "[].{principal: principalId, role: roleDefinitionId, scope: scope}" -o table | sed 's/^/    /'
+  fi
   if found keyvault show -n "$KV"; then
     printf '  Key Vault secrets (names only): https://%s.vault.azure.net/secrets\n' "$KV"
     az keyvault secret list --vault-name "$KV" --query "[].name" -o tsv | sed 's/^/    /'
@@ -365,7 +445,7 @@ step_summary() {
 }
 
 # ── Main ────────────────────────────────────────────────────────────
-ALL_STEPS=(providers storage eventgrid cosmos keyvault summary)
+ALL_STEPS=(providers storage eventgrid cosmos keyvault identity summary)
 STEPS=("$@")
 ((${#STEPS[@]})) || STEPS=("${ALL_STEPS[@]}")
 for step in "${STEPS[@]}"; do

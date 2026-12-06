@@ -1,0 +1,10 @@
+{
+  "RoleName": "TaxLensMetadataReader",
+  "Type": "CustomRole",
+  "AssignableScopes": ["/"],
+  "Permissions": [
+    {
+      "DataActions": ["Microsoft.DocumentDB/databaseAccounts/readMetadata"]
+    }
+  ]
+}

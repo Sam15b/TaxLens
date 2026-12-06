@@ -299,3 +299,62 @@ def test_missing_keys_are_reported_and_kept_once_stored(deploy: Deploy) -> None:
     later = deploy("keyvault")  # GROQ_API_KEY no longer set: the stored key stays
     assert "groq-api-key kept" in later.output
     assert secrets(deploy)["groq-api-key"] == API_KEYS["GROQ_API_KEY"]
+
+
+def test_identity_gets_data_roles_and_audit_log_stays_append_only(
+    provisioned: Provisioned,
+) -> None:
+    run = provisioned.first
+    assert len(run.created("identity")) == 1
+    principal = "principal-id-taxlens"
+    arm = [
+        flag(c, "--role")
+        for c in run.created("role", "assignment")
+        if flag(c, "--assignee-object-id") == principal
+    ]
+    assert sorted(arm) == [
+        "Key Vault Secrets User",
+        "Storage Blob Data Contributor",
+        "Storage Queue Data Contributor",
+    ]
+    assert all(
+        flag(c, "--assignee-principal-type") == "ServicePrincipal"
+        for c in run.created("role", "assignment")
+        if flag(c, "--assignee-object-id") == principal
+    )
+
+    cosmos = {
+        flag(c, "--scope"): flag(c, "--role-definition-id")
+        for c in run.created("cosmosdb", "sql", "role", "assignment")
+        if flag(c, "--principal-id") == principal
+    }
+    contributor = "00000000-0000-0000-0000-000000000002"
+    for name in CONTAINERS:
+        expected = "guid-TaxLensAuditAppender" if name == "audit_log" else contributor
+        assert cosmos.pop(f"/dbs/taxlens/colls/{name}") == expected
+    assert cosmos == {"/": "guid-TaxLensMetadataReader"}
+
+    mine = [
+        (flag(c, "--scope"), flag(c, "--role-definition-id"))
+        for c in run.created("cosmosdb", "sql", "role", "assignment")
+        if flag(c, "--principal-id") == "me-object-id"
+    ]
+    assert mine == [("/", contributor)]
+
+
+def test_audit_role_can_only_append() -> None:
+    role = json.loads((ROOT / "infra" / "audit-role.json").read_text(encoding="utf-8"))
+    actions = {a.rsplit("/", 1)[-1] for a in role["Permissions"][0]["DataActions"]}
+    assert "create" in actions and "read" in actions
+    assert not actions & {"replace", "upsert", "delete", "*"}
+    metadata = json.loads((ROOT / "infra" / "metadata-role.json").read_text(encoding="utf-8"))
+    assert metadata["Permissions"][0]["DataActions"] == [
+        "Microsoft.DocumentDB/databaseAccounts/readMetadata"
+    ]
+
+
+def test_summary_prints_what_day_20_needs(provisioned: Provisioned) -> None:
+    out = provisioned.second.output
+    assert "AZURE_CLIENT_ID=client-id-taxlens" in out
+    assert "COSMOS_ENDPOINT=https://cosmos-taxlens-abc123.documents.azure.com:443/" in out
+    assert "AZURE_STORAGE_QUEUE_URL=https://sttaxlensabc123.queue.core.windows.net" in out
