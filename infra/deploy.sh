@@ -5,7 +5,7 @@
 #   infra/deploy.sh                 every step below, in order
 #   infra/deploy.sh storage         only the steps named
 #
-# Steps: providers storage eventgrid summary
+# Steps: providers storage eventgrid cosmos summary
 #   check-eventgrid  (not in the default run) uploads a probe file to documents/public/, waits for
 #                    its message on ingest-jobs, then deletes both. Run it before the indexer job
 #                    exists (day 20), or the job may take the message first.
@@ -46,6 +46,21 @@ BLOB_CONTAINER=documents
 INGEST_QUEUE=ingest-jobs
 POISON_QUEUE=ingest-poison
 EVENT_SUBSCRIPTION=blob-created-to-queue
+
+COSMOS=${COSMOS:-cosmos-taxlens-$SUFFIX}
+COSMOS_DATABASE=${COSMOS_DATABASE:-taxlens}
+# true: the free tier (1000 RU/s + 25 GB, one account per subscription). false: serverless.
+COSMOS_FREE_TIER=${COSMOS_FREE_TIER:-true}
+# Container name:partition key. Must equal CONTAINERS in taxlens/storage/cosmos_repo.py
+# (tests/unit/test_deploy_script.py checks it). No unique key policies: uniqueness comes from ids.
+COSMOS_CONTAINERS=(
+  users:/id
+  user_emails:/id
+  workspaces:/id
+  memberships:/user_id
+  documents:/workspace_id
+  audit_log:/workspace_id
+)
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -211,16 +226,64 @@ step_check_eventgrid() {
   die "no event for $probe after $((20 * PROBE_WAIT)) s: check the subscription with az eventgrid event-subscription show"
 }
 
+step_cosmos() {
+  log "Cosmos DB $COSMOS: database $COSMOS_DATABASE and ${#COSMOS_CONTAINERS[@]} containers"
+  local plan=(--enable-free-tier true) throughput=(--throughput 1000) taken spec name pk current
+  if [[ $COSMOS_FREE_TIER != true ]]; then
+    plan=(--capabilities EnableServerless)
+    throughput=()
+  fi
+  if found cosmosdb show -n "$COSMOS" -g "$RG"; then
+    ok "$COSMOS exists"
+  else
+    if [[ $COSMOS_FREE_TIER == true ]]; then
+      taken=$(azv cosmosdb list --query "[?enableFreeTier].name" -o tsv)
+      [[ -z $taken ]] || die "the Cosmos DB free tier is already used by '$taken' (one account per" \
+        "subscription): delete that account, or set COSMOS_FREE_TIER=false for serverless"
+    fi
+    ok "creating $COSMOS (this takes several minutes)"
+    az cosmosdb create -n "$COSMOS" -g "$RG" \
+      --locations regionName="$LOC" failoverPriority=0 isZoneRedundant=False \
+      --default-consistency-level Session "${plan[@]}" -o none
+    ok "created $COSMOS"
+  fi
+  if found cosmosdb sql database show -a "$COSMOS" -g "$RG" -n "$COSMOS_DATABASE"; then
+    ok "database $COSMOS_DATABASE exists"
+  else
+    # Shared throughput: the free 1000 RU/s covers every container together.
+    az cosmosdb sql database create -a "$COSMOS" -g "$RG" -n "$COSMOS_DATABASE" "${throughput[@]}" -o none
+    ok "created database $COSMOS_DATABASE"
+  fi
+  for spec in "${COSMOS_CONTAINERS[@]}"; do
+    name=${spec%%:*}
+    pk=${spec#*:}
+    if current=$(azv cosmosdb sql container show -a "$COSMOS" -g "$RG" -d "$COSMOS_DATABASE" -n "$name" \
+      --query "resource.partitionKey.paths[0]" -o tsv 2>/dev/null); then
+      [[ $current == "$pk" ]] || die "container $name is partitioned by $current, not $pk; a partition" \
+        "key can't change: export its data, delete the container and run this step again"
+      ok "container $name ($pk) exists"
+    else
+      az cosmosdb sql container create -a "$COSMOS" -g "$RG" -d "$COSMOS_DATABASE" -n "$name" \
+        --partition-key-path "$pk" -o none
+      ok "created container $name ($pk)"
+    fi
+  done
+}
+
 step_summary() {
   log "Resources in $RG"
   az resource list -g "$RG" -o table
   printf '\nFor the Container Apps (day 20):\n'
+  if found cosmosdb show -n "$COSMOS" -g "$RG"; then
+    printf '  COSMOS_ENDPOINT=%s\n' "$(azv cosmosdb show -n "$COSMOS" -g "$RG" --query documentEndpoint -o tsv)"
+    printf '  COSMOS_DATABASE=%s\n' "$COSMOS_DATABASE"
+  fi
   printf '  AZURE_STORAGE_ACCOUNT_URL=https://%s.blob.core.windows.net\n' "$ST"
   printf '  AZURE_STORAGE_QUEUE_URL=https://%s.queue.core.windows.net\n' "$ST"
 }
 
 # ── Main ────────────────────────────────────────────────────────────
-ALL_STEPS=(providers storage eventgrid summary)
+ALL_STEPS=(providers storage eventgrid cosmos summary)
 STEPS=("$@")
 ((${#STEPS[@]})) || STEPS=("${ALL_STEPS[@]}")
 for step in "${STEPS[@]}"; do

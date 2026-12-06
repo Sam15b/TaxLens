@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from taxlens.storage.cosmos_repo import CONTAINERS
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "infra" / "deploy.sh"
 FAKE_AZ = ROOT / "tests" / "fixtures" / "fake_az.py"
@@ -178,3 +180,53 @@ def test_check_eventgrid_fails_without_the_subscription(deploy: Deploy) -> None:
     assert [command(c) for c in run.calls if command(c)[-1] == "delete"] == [
         ["storage", "blob", "delete"]
     ]
+
+
+def flag(call: list[str], name: str) -> str:
+    return call[call.index(name) + 1]
+
+
+def test_cosmos_containers_are_the_repository_layout(deploy: Deploy) -> None:
+    run = deploy()
+    assert run.code == 0, run.output
+    created = run.created("cosmosdb", "sql", "container")
+    assert {flag(c, "-n"): flag(c, "--partition-key-path") for c in created} == CONTAINERS
+    assert len(created) == len(CONTAINERS) == 6
+    assert not any("--unique-key-policy" in c for c in created)
+
+
+def test_cosmos_uses_the_free_tier_with_shared_throughput(deploy: Deploy) -> None:
+    run = deploy("cosmos")
+    assert run.code == 0, run.output
+    [account] = run.created("cosmosdb")
+    assert flag(account, "--enable-free-tier") == "true"
+    [database] = run.created("cosmosdb", "sql", "database")
+    assert flag(database, "--throughput") == "1000"
+
+
+def test_cosmos_stops_when_the_free_tier_is_taken(deploy: Deploy) -> None:
+    run = deploy("cosmos", FAKE_AZ_FREE_TIER_USED="someone-else")
+    assert run.code != 0 and "already used by 'someone-else'" in run.output
+    assert run.created("cosmosdb") == []
+
+
+def test_cosmos_serverless_when_the_free_tier_is_off(deploy: Deploy) -> None:
+    run = deploy("cosmos", COSMOS_FREE_TIER="false", FAKE_AZ_FREE_TIER_USED="someone-else")
+    assert run.code == 0, run.output
+    [account] = run.created("cosmosdb")
+    assert flag(account, "--capabilities") == "EnableServerless"
+    assert "--enable-free-tier" not in account
+    [database] = run.created("cosmosdb", "sql", "database")
+    assert "--throughput" not in database
+
+
+def test_cosmos_refuses_a_changed_partition_key(deploy: Deploy) -> None:
+    assert deploy("cosmos").code == 0
+    state = json.loads(deploy.state.read_text(encoding="utf-8"))
+    [key] = [
+        k for k in state["resources"] if k.startswith("cosmosdb sql container|") and "=users" in k
+    ]
+    state["resources"][key]["pk"] = "/email"
+    deploy.state.write_text(json.dumps(state), encoding="utf-8")
+    run = deploy("cosmos")
+    assert run.code != 0 and "partitioned by /email, not /id" in run.output
