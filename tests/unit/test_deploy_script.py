@@ -1,0 +1,152 @@
+"""infra/deploy.sh against a fake `az` (tests/fixtures/fake_az.py): what it creates, and that a
+second run creates nothing. The real Azure run is manual (it needs `az login` and a subscription).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "infra" / "deploy.sh"
+FAKE_AZ = ROOT / "tests" / "fixtures" / "fake_az.py"
+MUTATING = {"create", "set", "register", "recover", "update", "delete", "upload"}
+
+
+def find_bash() -> str | None:
+    """Git Bash on Windows (System32 bash.exe is WSL and can't run this Python); else bash."""
+    if os.name == "nt":
+        git = shutil.which("git")
+        if git:
+            for parent in Path(git).resolve().parents:
+                candidate = parent / "bin" / "bash.exe"
+                if candidate.exists():
+                    return str(candidate)
+        return None
+    return shutil.which("bash")
+
+
+def command(call: list[str]) -> list[str]:
+    """The command words of an az call: `storage account create -n x` -> the first three."""
+    words = []
+    for word in call:
+        if word.startswith("-"):
+            break
+        words.append(word)
+    return words
+
+
+BASH = find_bash()
+pytestmark = pytest.mark.skipif(BASH is None, reason="needs bash")
+
+
+@dataclass
+class Run:
+    code: int
+    output: str
+    calls: list[list[str]]
+
+    def mutations(self) -> list[list[str]]:
+        return [c for c in self.calls if command(c)[-1] in MUTATING]
+
+    def created(self, *path: str) -> list[list[str]]:
+        n = len(path)
+        return [c for c in self.calls if c[:n] == list(path) and c[n] == "create"]
+
+
+class Deploy:
+    def __init__(self, tmp: Path) -> None:
+        self.tmp = tmp
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        python = Path(sys.executable).as_posix()
+        fake = bin_dir / "az"
+        fake.write_text(
+            f'#!/usr/bin/env bash\nexec "{python}" "{FAKE_AZ.as_posix()}" "$@"\n', newline="\n"
+        )
+        fake.chmod(0o755)
+        self.config = tmp / "config.env"
+        self.config.write_text("SUFFIX=abc123\n", encoding="utf-8")
+        self.state = tmp / "state.json"
+        self.env = {
+            "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+            "CONFIG": self.config.as_posix(),
+            "RETRY_WAIT": "0",
+            "FAKE_AZ_STATE": self.state.as_posix(),
+            "FAKE_AZ_LOG": (tmp / "calls.jsonl").as_posix(),
+        }
+
+    def __call__(self, *steps: str, **env: str) -> Run:
+        log = Path(self.env["FAKE_AZ_LOG"])
+        log.unlink(missing_ok=True)
+        proc = subprocess.run(  # noqa: S603 - our own script, fixed arguments
+            [str(BASH), SCRIPT.as_posix(), *steps],
+            env={**os.environ, **self.env, **env},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+        )
+        lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        return Run(proc.returncode, proc.stdout + proc.stderr, [json.loads(line) for line in lines])
+
+
+@pytest.fixture
+def deploy(tmp_path: Path) -> Deploy:
+    return Deploy(tmp_path)
+
+
+def test_first_run_provisions_storage(deploy: Deploy) -> None:
+    run = deploy()
+    assert run.code == 0, run.output
+    assert len(run.created("storage", "account")) == 1
+    assert [c[c.index("-n") + 1] for c in run.created("storage", "container")] == ["documents"]
+    assert [c[c.index("-n") + 1] for c in run.created("storage", "queue")] == [
+        "ingest-jobs",
+        "ingest-poison",
+    ]
+    roles = [c[c.index("--role") + 1] for c in run.created("role", "assignment")]
+    assert "Storage Blob Data Contributor" in roles and "Storage Queue Data Contributor" in roles
+    account = run.created("storage", "account")[0]
+    assert account[account.index("--allow-blob-public-access") + 1] == "false"
+
+
+def test_second_run_changes_nothing(deploy: Deploy) -> None:
+    assert deploy().code == 0
+    again = deploy()
+    assert again.code == 0, again.output
+    assert again.mutations() == []
+
+
+def test_only_the_named_steps_run(deploy: Deploy) -> None:
+    run = deploy("providers")
+    assert run.code == 0, run.output
+    assert run.created("storage", "account") == []
+    assert len(run.created("group")) == 1
+
+
+def test_unknown_step_is_refused_before_any_call(deploy: Deploy) -> None:
+    run = deploy("storage", "nonsense")
+    assert run.code != 0 and "unknown step 'nonsense'" in run.output
+    assert run.calls == []
+
+
+@pytest.mark.parametrize("suffix", ["", "AB12", "x", "has-dash", "toolong123"])
+def test_bad_suffix_is_refused(deploy: Deploy, suffix: str) -> None:
+    deploy.config.write_text(f"SUFFIX={suffix}\n", encoding="utf-8")
+    run = deploy()
+    assert run.code != 0 and "SUFFIX" in run.output
+    assert run.calls == []
+
+
+def test_missing_config_is_refused(deploy: Deploy) -> None:
+    deploy.config.unlink()
+    run = deploy()
+    assert run.code != 0 and "config.env.example" in run.output

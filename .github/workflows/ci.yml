@@ -35,6 +35,7 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy taxlens
+      - run: shellcheck infra/deploy.sh   # preinstalled on ubuntu-latest
       - run: uv run pytest --cov=taxlens --cov-report=term
 
   # Repository contract tests on the Cosmos DB Linux emulator (HTTP, a throwaway database per test).
