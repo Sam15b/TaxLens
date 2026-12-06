@@ -25,8 +25,16 @@ is available there and fall back to `southindia` if one isn't.
 
 ## 8.2 Provisioning script (`infra/deploy.sh`)
 
-Run it in Git Bash or WSL. Every command is idempotent enough to re-run. Once it works, port it
-to Bicep (`infra/main.bicep`).
+Run it in Git Bash or WSL. Once it works, port it to Bicep (`infra/main.bicep`).
+
+The listing below is the outline. The script in the repo runs it as named steps
+(`providers storage eventgrid cosmos keyvault identity summary`, plus an opt-in
+`check-eventgrid`), takes its names from `infra/config.env` (template:
+`infra/config.env.example`) and looks before every create, so running it again only adds what
+is missing. It also stores a secret only when the value changed, never regenerates
+`jwt-secret`, recovers a soft-deleted vault, and refuses a container whose partition key differs.
+`tests/unit/test_deploy_script.py` runs it against a fake `az`. The Container Apps part (from
+`# ── Container Apps environment` down) is added on day 20.
 
 ```bash
 #!/usr/bin/env bash
@@ -79,7 +87,8 @@ az cosmosdb create -n $COSMOS -g $RG \
   --default-consistency-level Session \
   --enable-free-tier true
 az cosmosdb sql database create -a $COSMOS -g $RG -n taxlens --throughput 1000   # shared RU/s
-for spec in "users:/email" "workspaces:/id" "memberships:/user_id" \
+# Exactly taxlens/storage/cosmos_repo.py CONTAINERS; no unique key policies (ids give uniqueness)
+for spec in "users:/id" "user_emails:/id" "workspaces:/id" "memberships:/user_id" \
             "documents:/workspace_id" "audit_log:/workspace_id"; do
   az cosmosdb sql container create -a $COSMOS -g $RG -d taxlens \
     -n "${spec%%:*}" --partition-key-path "${spec#*:}"
@@ -119,33 +128,24 @@ az role assignment create --assignee-object-id $ID_PRINCIPAL \
 
 # ── Cosmos DB data-plane RBAC (no account keys in the app) ──────
 # Built-in "Cosmos DB Built-in Data Contributor" on the read/write containers
-for c in users workspaces memberships documents; do
+for c in users user_emails workspaces memberships documents; do
   az cosmosdb sql role assignment create -a $COSMOS -g $RG \
     --role-definition-id 00000000-0000-0000-0000-000000000002 \
     --principal-id $ID_PRINCIPAL --scope "/dbs/taxlens/colls/$c"
 done
 # Custom append-only role for audit_log: create + read only, no replace/upsert/delete
-cat > /tmp/audit-role.json <<'JSON'
-{
-  "RoleName": "TaxLensAuditAppender",
-  "Type": "CustomRole",
-  "AssignableScopes": ["/"],
-  "Permissions": [{
-    "DataActions": [
-      "Microsoft.DocumentDB/databaseAccounts/readMetadata",
-      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/create",
-      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/read",
-      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/executeQuery",
-      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/readChangeFeed"
-    ]
-  }]
-}
-JSON
+# (infra/audit-role.json in the repo)
 AUDIT_ROLE=$(az cosmosdb sql role definition create -a $COSMOS -g $RG \
-  -b @/tmp/audit-role.json --query name -o tsv)
+  -b @infra/audit-role.json --query name -o tsv)
 az cosmosdb sql role assignment create -a $COSMOS -g $RG \
   --role-definition-id $AUDIT_ROLE --principal-id $ID_PRINCIPAL \
   --scope "/dbs/taxlens/colls/audit_log"
+# readMetadata at account scope (infra/metadata-role.json): the SDK reads the account when it
+# connects, which container-scoped roles don't cover
+META_ROLE=$(az cosmosdb sql role definition create -a $COSMOS -g $RG \
+  -b @infra/metadata-role.json --query name -o tsv)
+az cosmosdb sql role assignment create -a $COSMOS -g $RG \
+  --role-definition-id $META_ROLE --principal-id $ID_PRINCIPAL --scope "/"
 # Yourself, account-wide, so scripts/create_user.py works with your `az login`
 az cosmosdb sql role assignment create -a $COSMOS -g $RG \
   --role-definition-id 00000000-0000-0000-0000-000000000002 \
@@ -213,9 +213,9 @@ Notes:
   Item shapes are versioned with `schema_version`. The repository upgrades old items when it reads
   them, and you can add a one-off backfill script if a change really needs it. Alembic is only
   for the local/CI SQLite schema.
-- **Cosmos auth:** the app uses `DefaultAzureCredential` (managed identity). If the SDK gets a 403
-  while reading account metadata, also assign the identity a custom role containing only
-  `.../readMetadata` at scope `/`.
+- **Cosmos auth:** the app uses `DefaultAzureCredential(managed_identity_client_id=AZURE_CLIENT_ID)`
+  when `COSMOS_KEY` is unset. The SDK reads the account metadata when it connects, so the identity
+  also holds a readMetadata-only role at scope `/` (`infra/metadata-role.json`).
 - **First admin user:** `DB_BACKEND=cosmos COSMOS_ENDPOINT=... uv run python scripts/create_user.py --email you@example.com --admin`
   from your laptop. It authenticates with your `az login`, using the role assigned to `$ME` above.
 - **Scaler auth:** newer Container Apps CLI versions can authenticate KEDA scale rules with a managed
