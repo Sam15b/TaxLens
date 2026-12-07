@@ -103,6 +103,7 @@ TaxLens/
 │   │   ├── migrations.py       # run Alembic upgrade/downgrade from code
 │   │   ├── cosmos_repo.py      # azure-cosmos SDK (Azure)
 │   │   ├── blob.py             # upload/download (Azurite locally, managed identity in Azure)
+│   │   ├── credentials.py      # azure_credential(): one managed-identity credential for all
 │   │   └── queue.py            # enqueue/receive/delete/poison
 │   │
 │   ├── worker/

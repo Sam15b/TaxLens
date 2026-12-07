@@ -26,8 +26,9 @@ Rules (docs/07-security-compliance.md § 7.3):
   never overwrite each other's fields.
 - Items carry ``schema_version``. ``upgrade_item`` runs registered upgraders on read, so old items
   never need a bulk migration; they take the new shape on their next full write.
-- Auth: an account key only for the local emulator, otherwise ``DefaultAzureCredential`` (managed
-  identity). With Entra ID the data-plane SDK can't create containers, hence the separate setup.
+- Auth: an account key only for the local emulator, otherwise the shared ``azure_credential()``
+  (the managed identity ``AZURE_CLIENT_ID`` in Azure, ``az login`` on a laptop). With Entra ID
+  the data-plane SDK can't create containers, hence the separate setup.
 """
 
 from __future__ import annotations
@@ -126,15 +127,11 @@ class CosmosRepository:
         self.audit = database.get_container_client(AUDIT_LOG)
 
     @classmethod
-    def connect(
-        cls, endpoint: str, database: str, *, key: str | None = None, client_id: str | None = None
-    ) -> CosmosRepository:
+    def connect(cls, endpoint: str, database: str, *, key: str | None = None) -> CosmosRepository:
         """``key`` only for the local emulator; otherwise managed identity / ``az login``."""
-        credential: Any = key
-        if credential is None:
-            from azure.identity import DefaultAzureCredential
+        from taxlens.storage.credentials import azure_credential
 
-            credential = DefaultAzureCredential(managed_identity_client_id=client_id)
+        credential: Any = key if key is not None else azure_credential()
         client = CosmosClient(endpoint, credential=credential)
         return cls(client.get_database_client(database), client)
 
@@ -145,12 +142,7 @@ class CosmosRepository:
         if not settings.cosmos_endpoint:
             raise ValueError("DB_BACKEND=cosmos needs COSMOS_ENDPOINT")
         key = settings.cosmos_key.get_secret_value() if settings.cosmos_key else None
-        return cls.connect(
-            settings.cosmos_endpoint,
-            settings.cosmos_database,
-            key=key,
-            client_id=settings.azure_client_id,
-        )
+        return cls.connect(settings.cosmos_endpoint, settings.cosmos_database, key=key)
 
     def dispose(self) -> None:
         if self._client is not None:

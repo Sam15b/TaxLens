@@ -8,13 +8,16 @@ from pydantic import SecretStr
 from taxlens.config import settings
 from taxlens.storage import blob
 from taxlens.storage.blob import AzureBlobStore, UnconfiguredBlobStore, get_blob_store
+from taxlens.storage.credentials import azure_credential
 
 
 @pytest.fixture(autouse=True)
 def fresh_store() -> Iterator[None]:
     get_blob_store.cache_clear()
+    azure_credential.cache_clear()
     yield
     get_blob_store.cache_clear()
+    azure_credential.cache_clear()
 
 
 def test_without_storage_settings_uploads_fail_and_deletes_are_no_ops(

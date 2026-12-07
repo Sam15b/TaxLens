@@ -42,7 +42,7 @@ def test_a_queue_url_uses_the_managed_identity(monkeypatch: pytest.MonkeyPatch) 
             created.append((url, name, credential))
 
     monkeypatch.setattr("azure.storage.queue.QueueClient", Client)
-    monkeypatch.setattr("taxlens.storage.queue.credential", lambda: "identity")
+    monkeypatch.setattr("taxlens.storage.queue.azure_credential", lambda: "identity")
     q = AzureIngestQueue.from_settings()
     assert [name for _, name, _ in created] == [settings.ingest_queue, settings.poison_queue]
     assert {c for *_, c in created} == {"identity"}
