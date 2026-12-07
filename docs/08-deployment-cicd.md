@@ -28,13 +28,23 @@ is available there and fall back to `southindia` if one isn't.
 Run it in Git Bash or WSL. Once it works, port it to Bicep (`infra/main.bicep`).
 
 The listing below is the outline. The script in the repo runs it as named steps
-(`providers storage eventgrid cosmos keyvault identity summary`, plus an opt-in
-`check-eventgrid`), takes its names from `infra/config.env` (template:
-`infra/config.env.example`) and looks before every create, so running it again only adds what
-is missing. It also stores a secret only when the value changed, never regenerates
-`jwt-secret`, recovers a soft-deleted vault, and refuses a container whose partition key differs.
-`tests/unit/test_deploy_script.py` runs it against a fake `az`. The Container Apps part (from
-`# ── Container Apps environment` down) is added on day 20.
+(`providers storage eventgrid cosmos keyvault identity environment api indexer summary`, plus
+the opt-in checks `check-eventgrid` and `check-api`), takes its names from `infra/config.env`
+(template: `infra/config.env.example`) and looks before every create, so running it again only
+adds what is missing. It also stores a secret only when the value changed, never regenerates
+`jwt-secret`, recovers a soft-deleted vault, refuses a container whose partition key differs,
+refuses to create a Container App whose Key Vault secrets are missing, and, for an existing app
+or job, changes only the image (when `IMAGE` changed). `tests/unit/test_deploy_script.py` runs it
+against a fake `az`. The order of a first deployment, logs, rollback and clean-up are in the
+[runbook](runbook.md).
+
+Where the script differs from this outline: the API has `--max-replicas 1` (one replica stays in
+the free grant); the job has `--max-executions 2`, `--replica-retry-limit 0` (the queue retries,
+up to the poison queue) and `--mi-user-assigned`; the job gets only the secrets it uses
+(`jwt-secret`, `pinecone-api-key`, and `storage-conn` for the scaler), and neither app gets
+`storage-conn` as a variable; `PHOENIX_COLLECTOR_ENDPOINT` is empty; and the job's command is
+`taxlens-indexer`, a launcher in the image for `python -m taxlens.worker.indexer --once`, because
+`--args` can't take values that start with `-`.
 
 ```bash
 #!/usr/bin/env bash
