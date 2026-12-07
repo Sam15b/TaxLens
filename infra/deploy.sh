@@ -5,10 +5,10 @@
 #   infra/deploy.sh                 every step below, in order
 #   infra/deploy.sh storage         only the steps named
 #
-# Steps: providers storage eventgrid cosmos keyvault identity environment api summary
+# Steps: providers storage eventgrid cosmos keyvault identity environment api indexer summary
 #   check-eventgrid  (not in the default run) uploads a probe file to documents/public/, waits for
-#                    its message on ingest-jobs, then deletes both. Run it before the indexer job
-#                    exists, or the job may take the message first.
+#                    its message on ingest-jobs, then deletes both. Run it before the indexer step
+#                    (or after deleting the job), or the job may take the message first.
 #   check-api        (not in the default run) calls https://<api fqdn>/health until it answers,
 #                    which includes the cold start of a scaled-to-zero app.
 #
@@ -94,6 +94,10 @@ PINECONE_INDEX=${PINECONE_INDEX:-taxlens-prod}
 CONTAINERAPPS_LOGS=${CONTAINERAPPS_LOGS:-log-analytics}
 # Vault secrets the API reads, each as the variable its name gives (jwt-secret -> JWT_SECRET).
 API_SECRETS=(jwt-secret pinecone-api-key google-api-key groq-api-key langsmith-api-key)
+INDEXER_JOB=${INDEXER_JOB:-caj-taxlens-indexer}
+# The indexer embeds locally and calls no LLM: it needs Pinecone, and a JWT secret only because
+# APP_ENV=prod refuses to start without one. storage-conn authenticates just the KEDA scaler.
+INDEXER_SECRETS=(jwt-secret pinecone-api-key)
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -543,6 +547,41 @@ step_api() {
   ok "created $API_APP: https://$(api_fqdn)/docs"
 }
 
+step_indexer() {
+  log "Indexer job $INDEXER_JOB, started by messages on $INGEST_QUEUE"
+  local secrets=() envs=() name
+  if found containerapp job show -n "$INDEXER_JOB" -g "$RG"; then
+    ok "$INDEXER_JOB exists"
+    ensure_image "$INDEXER_JOB" containerapp job
+    return 0
+  fi
+  found containerapp env show -n "$CAE" -g "$RG" || die "environment $CAE is missing: run the environment step first"
+  require_secrets "${INDEXER_SECRETS[@]}" storage-conn
+  load_runtime
+  envs=("${RUNTIME_ENV[@]}")
+  for name in "${INDEXER_SECRETS[@]}"; do
+    secrets+=("$(kv_ref "$name")")
+    envs+=("$(secret_env "$name")")
+  done
+  secrets+=("$(kv_ref storage-conn)") # the scaler's only: no variable, the worker uses the identity
+  # KEDA looks at the queue every 30 s and starts one execution per waiting message, at most 2 at
+  # once. Each runs taxlens-indexer (the worker with --once: drain the queue, then exit), so idle
+  # costs nothing. A job the worker fails on stays on the queue and comes back after its
+  # visibility timeout (poison after 5 tries), so a failed execution isn't retried (limit 0).
+  # 3600 s leaves room for the biggest Act.
+  az containerapp job create -n "$INDEXER_JOB" -g "$RG" --environment "$CAE" \
+    --trigger-type Event --replica-timeout 3600 --replica-retry-limit 0 \
+    --replica-completion-count 1 --parallelism 1 \
+    --min-executions 0 --max-executions 2 --polling-interval 30 \
+    --scale-rule-name ingest-queue --scale-rule-type azure-queue \
+    --scale-rule-metadata "accountName=$ST" "queueName=$INGEST_QUEUE" queueLength=1 \
+    --scale-rule-auth connection=storage-conn \
+    --image "$IMAGE" --mi-user-assigned "$ID_RES" --cpu 1 --memory 2Gi \
+    --secrets "${secrets[@]}" --env-vars "${envs[@]}" \
+    --command taxlens-indexer -o none
+  ok "created $INDEXER_JOB"
+}
+
 step_check_api() {
   log "Check: $API_APP answers /health"
   local fqdn attempt start=$SECONDS
@@ -567,6 +606,12 @@ step_summary() {
     printf '\nAPI: https://%s/docs (image %s)\n' "$(api_fqdn)" \
       "$(azv containerapp show -n "$API_APP" -g "$RG" --query "properties.template.containers[0].image" -o tsv)"
   fi
+  if found containerapp job show -n "$INDEXER_JOB" -g "$RG"; then
+    printf '\nLatest executions of %s:\n' "$INDEXER_JOB"
+    az containerapp job execution list -n "$INDEXER_JOB" -g "$RG" \
+      --query "[0:5].{name: name, status: properties.status, started: properties.startTime}" -o table |
+      sed 's/^/  /'
+  fi
   printf '\nWhat the Container Apps are configured with:\n'
   if found cosmosdb show -n "$COSMOS" -g "$RG"; then
     printf '  COSMOS_ENDPOINT=%s\n' "$(azv cosmosdb show -n "$COSMOS" -g "$RG" --query documentEndpoint -o tsv)"
@@ -589,7 +634,7 @@ step_summary() {
 }
 
 # ── Main ────────────────────────────────────────────────────────────
-ALL_STEPS=(providers storage eventgrid cosmos keyvault identity environment api summary)
+ALL_STEPS=(providers storage eventgrid cosmos keyvault identity environment api indexer summary)
 STEPS=("$@")
 ((${#STEPS[@]})) || STEPS=("${ALL_STEPS[@]}")
 for step in "${STEPS[@]}"; do

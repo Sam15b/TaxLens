@@ -31,6 +31,12 @@ TextEmbedding('BAAI/bge-small-en-v1.5', cache_dir='/app/.models'); \
 SparseTextEmbedding('prithivida/Splade_PP_en_v1', cache_dir='/app/.models')"
 USER root
 
+# The Container Apps indexer job's command (infra/deploy.sh). `az containerapp job create --args`
+# can't pass values that start with "-", so the job runs this launcher, which needs none.
+RUN printf '#!/bin/sh\nexec python -m taxlens.worker.indexer --once "$@"\n' \
+        > /usr/local/bin/taxlens-indexer \
+    && chmod 755 /usr/local/bin/taxlens-indexer
+
 # 3) application code (root-owned, read-only for the app user)
 COPY taxlens ./taxlens
 COPY migrations ./migrations

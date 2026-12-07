@@ -488,3 +488,60 @@ def test_summary_prints_the_api_url(provisioned: Provisioned) -> None:
     out = provisioned.second.output
     url = "https://ca-taxlens-api.fake.centralindia.azurecontainerapps.io/docs"
     assert f"API: {url} (image {IMAGE})" in out
+
+
+def test_indexer_job_is_started_by_the_ingest_queue(provisioned: Provisioned) -> None:
+    [job] = provisioned.first.created("containerapp", "job")
+    assert flag(job, "-n") == "caj-taxlens-indexer"
+    assert flag(job, "--environment") == "cae-taxlens"
+    assert flag(job, "--trigger-type") == "Event"
+    assert flag(job, "--scale-rule-type") == "azure-queue"
+    assert values(job, "--scale-rule-metadata") == [
+        "accountName=sttaxlensabc123",
+        "queueName=ingest-jobs",
+        "queueLength=1",
+    ]
+    assert flag(job, "--scale-rule-auth") == "connection=storage-conn"
+    assert (flag(job, "--min-executions"), flag(job, "--max-executions")) == ("0", "2")
+    assert flag(job, "--replica-timeout") == "3600"
+    assert flag(job, "--replica-retry-limit") == "0"  # the queue retries, not the job
+
+
+def test_indexer_job_runs_the_worker_once_with_the_identity(provisioned: Provisioned) -> None:
+    [job] = provisioned.first.created("containerapp", "job")
+    assert flag(job, "--image") == IMAGE
+    assert flag(job, "--mi-user-assigned") == IDENTITY
+    assert (flag(job, "--cpu"), flag(job, "--memory")) == ("1", "2Gi")
+    assert values(job, "--command") == ["taxlens-indexer"]
+    assert "--args" not in job
+    vault = "https://kv-taxlens-abc123.vault.azure.net/secrets"
+    assert values(job, "--secrets") == [
+        f"{s}=keyvaultref:{vault}/{s},identityref:{IDENTITY}"
+        for s in ("jwt-secret", "pinecone-api-key", "storage-conn")
+    ]
+    env = env_vars(job)
+    assert env["PINECONE_API_KEY"] == "secretref:pinecone-api-key"
+    assert env["JWT_SECRET"] == "secretref:jwt-secret"
+    # No LLM keys, and no connection string for the worker: blob, queue and Cosmos use the identity.
+    assert not {"GOOGLE_API_KEY", "GROQ_API_KEY", "LANGSMITH_API_KEY"} & env.keys()
+    assert "secretref:storage-conn" not in env.values()
+    assert env["DB_BACKEND"] == "cosmos" and env["PINECONE_INDEX"] == "taxlens-prod"
+    assert env["AZURE_CLIENT_ID"] == "client-id-taxlens"
+    assert env["AZURE_STORAGE_QUEUE_URL"] == "https://sttaxlensabc123.queue.core.windows.net"
+
+
+def test_a_new_image_updates_api_and_indexer(deploy: Deploy) -> None:
+    assert deploy(**API_KEYS).code == 0
+    run = deploy("api", "indexer", IMAGE="ghcr.io/sam15b/taxlens:manual-2")
+    assert run.code == 0, run.output
+    assert [command(c) for c in run.mutations()] == [
+        ["containerapp", "update"],
+        ["containerapp", "job", "update"],
+    ]
+    assert {flag(c, "--image") for c in run.mutations()} == {"ghcr.io/sam15b/taxlens:manual-2"}
+
+
+def test_the_image_has_the_indexer_launcher() -> None:
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "/usr/local/bin/taxlens-indexer" in dockerfile
+    assert "exec python -m taxlens.worker.indexer --once" in dockerfile
