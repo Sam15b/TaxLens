@@ -760,13 +760,26 @@ set is refused or neutralised; `docker compose up` gives a working stack.
 > changes nothing; CI shellchecks it. Still to do (#29): the first real run against a
 > subscription (`az login`, `check-eventgrid`, the Data Explorer and role-assignment checks), the
 > budget alert, and the cost notes; the Container Apps half of the script is day 20.
+>
+> **Progress (2026-12-07):** Sprint 4 day 20 is done in code: `scripts/publish_image.ps1` builds
+> and pushes `ghcr.io/sam15b/taxlens:<tag>` (and `-CheckPublic` checks that it can be pulled
+> anonymously); blob, queue and Cosmos share one `DefaultAzureCredential` for the managed
+> identity (`taxlens/storage/credentials.py`); and `infra/deploy.sh` gained the `environment`,
+> `api` and `indexer` steps: a Container Apps environment, the API app (public GHCR image, Key
+> Vault references through the identity, min 0 / max 1 replicas, 1 CPU / 2 GiB) and the
+> queue-triggered indexer job (KEDA `azure-queue`, max 2 executions, 3600 s timeout, running the
+> image's `taxlens-indexer` launcher), plus an opt-in `check-api`. A re-run changes only the
+> image, and only when `IMAGE` changed. [docs/runbook.md](runbook.md) has the deployment order,
+> logs, rollback and clean-up. Still to do (#29): publishing the image, the real run, the two
+> Pinecone indexes, the corpus bulk-load, and the cold-start and indexing times in the runbook.
 
 - [x] `infra/deploy.sh`, part 1: RG, Storage (container + 2 queues), Event Grid subscription,
       Cosmos DB (free tier, containers, data-plane RBAC), Key Vault, managed identity (written and
       tested against a fake `az`; the first real run is still to do)
-- [ ] `infra/deploy.sh`, part 2: Container Apps env, API app, indexer job
+- [x] `infra/deploy.sh`, part 2: Container Apps env, API app, indexer job (written and tested
+      against a fake `az`; the first real run is still to do)
 - [ ] Pinecone indexes `taxlens-ci` and `taxlens-prod`; API key in Key Vault
-- [ ] Storage, Cosmos and Key Vault clients use `DefaultAzureCredential` when no key/connection string is set
+- [x] Storage, Cosmos and Key Vault clients use `DefaultAzureCredential` when no key/connection string is set
 - [ ] GitHub OIDC federated credential (no Azure secrets in GitHub)
 - [ ] `.github/workflows/ci.yml`: lint → test → eval → build → deploy
 - [ ] `eval/check_thresholds.py` + `baseline.json`; the PR comment shows the eval delta

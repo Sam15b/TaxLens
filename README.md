@@ -38,7 +38,11 @@ names, phone numbers) **before** any text reaches an LLM.
 > smoke script runs the demo end to end. Sprint 4, day 19: `infra/deploy.sh` provisions the
 > Azure foundations (storage + queues, Event Grid, free-tier Cosmos DB, Key Vault, a managed
 > identity with data-plane roles) and is safe to re-run; it's tested against a fake `az`, and the
-> first real run is still to do. Next: day 20, the API and indexer on Container Apps
+> first real run is still to do. Day 20: the same script deploys the API as a scale-to-zero
+> Container App and the indexer as a queue-triggered Container Apps Job, both running a public
+> GHCR image with a managed identity and Key Vault references (no keys in the apps); a
+> [runbook](docs/runbook.md) covers the first deployment, logs, rollback and clean-up. Next:
+> day 21, CI builds, deploys and smoke-tests every merge (OIDC)
 > ([progress](docs/04-build-guide.md#week-4--azure--cicd-with-the-eval-gate)).
 
 ## Why it's interesting
