@@ -78,6 +78,8 @@ def answer(query: str | None, key: str, item: dict[str, Any]) -> str:
         "registrationState": "Registered",
         "exists": "true",
         "connectionString": f"AccountName={name};AccountKey=FAKE+KEY==",
+        "properties.configuration.ingress.fqdn": f"{name}.fake.centralindia.azurecontainerapps.io",
+        "properties.template.containers[0].image": item.get("image", ""),
     }
     return values.get(query, "fake")
 
@@ -143,6 +145,16 @@ def run(argv: list[str], state: dict[str, Any]) -> tuple[int, str]:
     if group == "cosmosdb sql role definition" and verb == "list":
         rows = [d for d in state.get(group, []) if matches(str(query), d)]
         return 0, rows[0]["name"] if rows else ""
+    if path == ["keyvault", "secret", "list"]:
+        prefix = "keyvault secret|"
+        return 0, "\n".join(v["name"] for k, v in resources.items() if k.startswith(prefix))
+
+    # ── Container Apps: a new image is all `update` changes here ─────
+    if group.startswith("containerapp") and verb == "update":
+        if key not in resources:
+            return 3, "ERROR: (ResourceNotFound) not found"
+        resources[key]["image"] = flags["--image"]
+        return 0, ""
 
     # ── Creations ────────────────────────────────────────────────────
     if group == "role assignment" and verb == "create":
@@ -178,6 +190,8 @@ def run(argv: list[str], state: dict[str, Any]) -> tuple[int, str]:
             item["pk"] = flags["--partition-key-path"]
         if "--file" in flags:
             item["value"] = Path(flags["--file"]).read_text(encoding="utf-8")
+        if "--image" in flags:
+            item["image"] = flags["--image"]
         resources[key] = item
         return 0, ""
 
