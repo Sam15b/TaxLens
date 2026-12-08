@@ -91,3 +91,5 @@ jobs:
           TextEmbedding(settings.embedding_model, cache_dir=settings.fastembed_cache_path, local_files_only=True)
           SparseTextEmbedding(settings.sparse_model, cache_dir=settings.fastembed_cache_path, local_files_only=True)
           print('models load offline')"
+      - name: The indexer job's launcher runs the worker
+        run: docker run --rm --network none taxlens:ci taxlens-indexer --help | grep -- '--once'

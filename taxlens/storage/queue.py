@@ -8,7 +8,7 @@ goes up; past ``MAX_DEQUEUE`` the worker moves it to the poison queue with ``to_
 Event Grid writes ``BlobCreated`` events for bulk-loaded public files to the same queue, Base64
 encoded. Messages are therefore read as raw text (no decode policy) and the worker decodes them.
 Settings work as for blobs: a connection string (Azurite, queues created if missing) or
-``AZURE_STORAGE_QUEUE_URL`` with the managed identity.
+``AZURE_STORAGE_QUEUE_URL`` with the managed identity (``azure_credential()``).
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from functools import lru_cache
 from typing import Any, Protocol
 
 from taxlens.config import settings
-from taxlens.storage.blob import credential
+from taxlens.storage.credentials import azure_credential
 
 NOT_CONFIGURED = "the ingest queue is not configured: set AZURE_STORAGE_CONNECTION_STRING "
 NOT_CONFIGURED += "(Azurite) or AZURE_STORAGE_QUEUE_URL"
@@ -76,7 +76,7 @@ class AzureIngestQueue:
                     pass
             return cls(jobs, poison)
         if settings.azure_storage_queue_url:
-            url, cred = settings.azure_storage_queue_url, credential()
+            url, cred = settings.azure_storage_queue_url, azure_credential()
             return cls(*(QueueClient(url, n, credential=cred) for n in names))
         raise RuntimeError(NOT_CONFIGURED)
 

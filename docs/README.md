@@ -22,6 +22,7 @@ masked **before** any text reaches an LLM.
 | 8 | [Deployment & CI/CD](08-deployment-cicd.md) | Azure resources, `az` CLI scripts, GitHub Actions pipeline |
 | 9 | [Extensions](09-extensions.md) | Multiple vector-store backends (Pinecone, Qdrant, Oracle), the MCP server |
 | 10 | [Agile workflow](10-agile-workflow.md) | GitHub Projects board, sprints, issue and PR templates |
+| 11 | [Runbook](runbook.md) | First Azure deployment step by step, reading logs, rolling back, stopping costs |
 
 ## Tech stack at a glance
 

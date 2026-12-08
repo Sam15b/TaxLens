@@ -187,6 +187,5 @@ def test_factory_uses_the_key_only_when_set(monkeypatch: pytest.MonkeyPatch) -> 
             "endpoint": "https://acct.documents.azure.com:443/",
             "database": settings.cosmos_database,
             "key": None,
-            "client_id": "mi-client-id",
         }
     ]

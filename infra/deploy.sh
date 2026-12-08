@@ -5,10 +5,16 @@
 #   infra/deploy.sh                 every step below, in order
 #   infra/deploy.sh storage         only the steps named
 #
-# Steps: providers storage eventgrid cosmos keyvault identity summary
+# Steps: providers storage eventgrid cosmos keyvault identity environment api indexer summary
 #   check-eventgrid  (not in the default run) uploads a probe file to documents/public/, waits for
-#                    its message on ingest-jobs, then deletes both. Run it before the indexer job
-#                    exists (day 20), or the job may take the message first.
+#                    its message on ingest-jobs, then deletes both. Run it before the indexer step
+#                    (or after deleting the job), or the job may take the message first.
+#   check-api        (not in the default run) calls https://<api fqdn>/health until it answers,
+#                    which includes the cold start of a scaled-to-zero app.
+#
+# The Container Apps run IMAGE (default ghcr.io/sam15b/taxlens:manual-1, which must be public:
+# scripts/publish_image.ps1). For an existing app or job, a re-run only changes its image, and only
+# when IMAGE differs; change anything else with az containerapp update (docs/runbook.md).
 #
 # Every step looks before it creates, so the script is safe to run again: a re-run only adds what is
 # missing. Names come from infra/config.env (copy infra/config.env.example; it is gitignored).
@@ -22,6 +28,8 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CONFIG=${CONFIG:-$HERE/config.env}
 RETRY_WAIT=${RETRY_WAIT:-15}
 PROBE_WAIT=${PROBE_WAIT:-5}
+CHECK_TRIES=${CHECK_TRIES:-20}
+CURL=${CURL:-curl}
 
 log() { printf '\n== %s\n' "$*"; }
 ok() { printf '   %s\n' "$*"; }
@@ -75,6 +83,21 @@ KV_API_KEYS=(
   pinecone-api-key:PINECONE_API_KEY
   langsmith-api-key:LANGSMITH_API_KEY
 )
+
+# Container Apps (consumption plan, inside the monthly free grant while idle at zero replicas).
+CAE=${CAE:-cae-taxlens}
+API_APP=${API_APP:-ca-taxlens-api}
+IMAGE=${IMAGE:-ghcr.io/sam15b/taxlens:manual-1}
+PINECONE_INDEX=${PINECONE_INDEX:-taxlens-prod}
+# log-analytics: the environment makes a Log Analytics workspace (5 GB/month free ingestion) so
+# logs outlive replicas. none: only live log streaming, no workspace.
+CONTAINERAPPS_LOGS=${CONTAINERAPPS_LOGS:-log-analytics}
+# Vault secrets the API reads, each as the variable its name gives (jwt-secret -> JWT_SECRET).
+API_SECRETS=(jwt-secret pinecone-api-key google-api-key groq-api-key langsmith-api-key)
+INDEXER_JOB=${INDEXER_JOB:-caj-taxlens-indexer}
+# The indexer embeds locally and calls no LLM: it needs Pinecone, and a JWT secret only because
+# APP_ENV=prod refuses to start without one. storage-conn authenticates just the KEDA scaler.
+INDEXER_SECRETS=(jwt-secret pinecone-api-key)
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -134,7 +157,7 @@ step_providers() {
   log "Resource providers and resource group $RG"
   local ns
   for ns in Microsoft.Storage Microsoft.EventGrid Microsoft.DocumentDB Microsoft.KeyVault \
-    Microsoft.ManagedIdentity; do
+    Microsoft.ManagedIdentity Microsoft.App Microsoft.OperationalInsights; do
     if [[ $(azv provider show --namespace "$ns" --query registrationState -o tsv) == Registered ]]; then
       ok "$ns registered"
     else
@@ -420,10 +443,176 @@ step_identity() {
   ensure_cosmos_role "$ME" "$COSMOS_CONTRIBUTOR" /
 }
 
+# ── Container Apps helpers ──────────────────────────────────────────
+# Settings both Container Apps share, read from what the earlier steps made (once).
+ID_RES=
+RUNTIME_ENV=()
+load_runtime() {
+  [[ -z $ID_RES ]] || return 0
+  found identity show -n "$ID" -g "$RG" || die "managed identity $ID is missing: run the identity step first"
+  found cosmosdb show -n "$COSMOS" -g "$RG" || die "Cosmos DB $COSMOS is missing: run the cosmos step first"
+  local endpoint client
+  ID_RES=$(azv identity show -n "$ID" -g "$RG" --query id -o tsv)
+  client=$(azv identity show -n "$ID" -g "$RG" --query clientId -o tsv)
+  endpoint=$(azv cosmosdb show -n "$COSMOS" -g "$RG" --query documentEndpoint -o tsv)
+  # PHOENIX_COLLECTOR_ENDPOINT is empty: there is no Phoenix in Azure, and the default (localhost)
+  # would only log export errors. Blob, queue and Cosmos use the identity (AZURE_CLIENT_ID).
+  RUNTIME_ENV=(
+    APP_ENV=prod
+    DB_BACKEND=cosmos
+    "COSMOS_ENDPOINT=$endpoint"
+    "COSMOS_DATABASE=$COSMOS_DATABASE"
+    "AZURE_CLIENT_ID=$client"
+    "AZURE_STORAGE_ACCOUNT_URL=https://$ST.blob.core.windows.net"
+    "AZURE_STORAGE_QUEUE_URL=https://$ST.queue.core.windows.net"
+    VECTOR_BACKEND=pinecone
+    "PINECONE_INDEX=$PINECONE_INDEX"
+    PHOENIX_COLLECTOR_ENDPOINT=
+  )
+}
+
+# require_secrets <name...>: stops unless the vault holds every named secret. A Key Vault
+# reference to a missing secret only fails later, when the revision can't start.
+require_secrets() {
+  local have name missing=()
+  have=$(azv keyvault secret list --vault-name "$KV" --query "[].name" -o tsv) ||
+    die "can't list the secrets of $KV: run the keyvault step first"
+  for name in "$@"; do
+    grep -qx -- "$name" <<<"$have" || missing+=("$name")
+  done
+  ((${#missing[@]} == 0)) || die "$KV has no ${missing[*]}: export the API keys (see" \
+    "infra/config.env.example) and run 'infra/deploy.sh keyvault' first"
+}
+
+# kv_ref <secret>: a Container Apps secret that the identity reads from the vault at runtime (the
+# latest version), so no secret value passes through this script or the app's configuration.
+kv_ref() { printf '%s=keyvaultref:https://%s.vault.azure.net/secrets/%s,identityref:%s' "$1" "$KV" "$1" "$ID_RES"; }
+
+# secret_env <secret>: the variable the app reads it from: jwt-secret -> JWT_SECRET=secretref:jwt-secret
+secret_env() {
+  local var=${1^^}
+  printf '%s=secretref:%s' "${var//-/_}" "$1"
+}
+
+# ensure_image <name> <az command words>: an existing app or job runs IMAGE.
+ensure_image() {
+  local name=$1 current
+  shift
+  current=$(azv "$@" show -n "$name" -g "$RG" --query "properties.template.containers[0].image" -o tsv)
+  if [[ $current == "$IMAGE" ]]; then
+    ok "$name runs $IMAGE"
+  else
+    az "$@" update -n "$name" -g "$RG" --image "$IMAGE" -o none
+    ok "$name: image $current -> $IMAGE (new revision)"
+  fi
+}
+
+api_fqdn() { azv containerapp show -n "$API_APP" -g "$RG" --query properties.configuration.ingress.fqdn -o tsv; }
+
+step_environment() {
+  log "Container Apps environment $CAE"
+  local logs=()
+  if found containerapp env show -n "$CAE" -g "$RG"; then
+    ok "$CAE exists"
+    return 0
+  fi
+  [[ $CONTAINERAPPS_LOGS == none ]] && logs=(--logs-destination none)
+  ok "creating $CAE (this takes a few minutes)"
+  az containerapp env create -n "$CAE" -g "$RG" -l "$LOC" "${logs[@]}" -o none
+  ok "created $CAE (logs: $CONTAINERAPPS_LOGS)"
+}
+
+step_api() {
+  log "API app $API_APP"
+  local secrets=() envs=() name
+  if found containerapp show -n "$API_APP" -g "$RG"; then
+    ok "$API_APP exists"
+    ensure_image "$API_APP" containerapp
+    return 0
+  fi
+  found containerapp env show -n "$CAE" -g "$RG" || die "environment $CAE is missing: run the environment step first"
+  require_secrets "${API_SECRETS[@]}"
+  load_runtime
+  envs=("${RUNTIME_ENV[@]}")
+  for name in "${API_SECRETS[@]}"; do
+    secrets+=("$(kv_ref "$name")")
+    envs+=("$(secret_env "$name")")
+  done
+  # min 0 / max 1 replicas: no cost while idle (the first request after that is a cold start),
+  # and one replica stays inside the free grant. 1 CPU / 2 GiB fits the embedding models.
+  az containerapp create -n "$API_APP" -g "$RG" --environment "$CAE" --image "$IMAGE" \
+    --user-assigned "$ID_RES" --ingress external --target-port 8000 \
+    --cpu 1 --memory 2Gi --min-replicas 0 --max-replicas 1 \
+    --secrets "${secrets[@]}" --env-vars "${envs[@]}" -o none
+  ok "created $API_APP: https://$(api_fqdn)/docs"
+}
+
+step_indexer() {
+  log "Indexer job $INDEXER_JOB, started by messages on $INGEST_QUEUE"
+  local secrets=() envs=() name
+  if found containerapp job show -n "$INDEXER_JOB" -g "$RG"; then
+    ok "$INDEXER_JOB exists"
+    ensure_image "$INDEXER_JOB" containerapp job
+    return 0
+  fi
+  found containerapp env show -n "$CAE" -g "$RG" || die "environment $CAE is missing: run the environment step first"
+  require_secrets "${INDEXER_SECRETS[@]}" storage-conn
+  load_runtime
+  envs=("${RUNTIME_ENV[@]}")
+  for name in "${INDEXER_SECRETS[@]}"; do
+    secrets+=("$(kv_ref "$name")")
+    envs+=("$(secret_env "$name")")
+  done
+  secrets+=("$(kv_ref storage-conn)") # the scaler's only: no variable, the worker uses the identity
+  # KEDA looks at the queue every 30 s and starts one execution per waiting message, at most 2 at
+  # once. Each runs taxlens-indexer (the worker with --once: drain the queue, then exit), so idle
+  # costs nothing. A job the worker fails on stays on the queue and comes back after its
+  # visibility timeout (poison after 5 tries), so a failed execution isn't retried (limit 0).
+  # 3600 s leaves room for the biggest Act.
+  az containerapp job create -n "$INDEXER_JOB" -g "$RG" --environment "$CAE" \
+    --trigger-type Event --replica-timeout 3600 --replica-retry-limit 0 \
+    --replica-completion-count 1 --parallelism 1 \
+    --min-executions 0 --max-executions 2 --polling-interval 30 \
+    --scale-rule-name ingest-queue --scale-rule-type azure-queue \
+    --scale-rule-metadata "accountName=$ST" "queueName=$INGEST_QUEUE" queueLength=1 \
+    --scale-rule-auth connection=storage-conn \
+    --image "$IMAGE" --mi-user-assigned "$ID_RES" --cpu 1 --memory 2Gi \
+    --secrets "${secrets[@]}" --env-vars "${envs[@]}" \
+    --command taxlens-indexer -o none
+  ok "created $INDEXER_JOB"
+}
+
+step_check_api() {
+  log "Check: $API_APP answers /health"
+  local fqdn attempt start=$SECONDS
+  found containerapp show -n "$API_APP" -g "$RG" || die "$API_APP is missing: run the api step first"
+  fqdn=$(api_fqdn)
+  for attempt in $(seq 1 "$CHECK_TRIES"); do
+    if "$CURL" -fsS --max-time 60 "https://$fqdn/health" >/dev/null 2>&1; then
+      ok "https://$fqdn/health answered after $((SECONDS - start)) s (attempt $attempt, cold start included)"
+      ok "API docs: https://$fqdn/docs"
+      return 0
+    fi
+    sleep "$PROBE_WAIT"
+  done
+  die "https://$fqdn/health didn't answer in $((SECONDS - start)) s: see" \
+    "az containerapp logs show -n $API_APP -g $RG --type system"
+}
+
 step_summary() {
   log "Resources in $RG"
   az resource list -g "$RG" -o table
-  printf '\nFor the Container Apps (day 20):\n'
+  if found containerapp show -n "$API_APP" -g "$RG"; then
+    printf '\nAPI: https://%s/docs (image %s)\n' "$(api_fqdn)" \
+      "$(azv containerapp show -n "$API_APP" -g "$RG" --query "properties.template.containers[0].image" -o tsv)"
+  fi
+  if found containerapp job show -n "$INDEXER_JOB" -g "$RG"; then
+    printf '\nLatest executions of %s:\n' "$INDEXER_JOB"
+    az containerapp job execution list -n "$INDEXER_JOB" -g "$RG" \
+      --query "[0:5].{name: name, status: properties.status, started: properties.startTime}" -o table |
+      sed 's/^/  /'
+  fi
+  printf '\nWhat the Container Apps are configured with:\n'
   if found cosmosdb show -n "$COSMOS" -g "$RG"; then
     printf '  COSMOS_ENDPOINT=%s\n' "$(azv cosmosdb show -n "$COSMOS" -g "$RG" --query documentEndpoint -o tsv)"
     printf '  COSMOS_DATABASE=%s\n' "$COSMOS_DATABASE"
@@ -445,12 +634,12 @@ step_summary() {
 }
 
 # ── Main ────────────────────────────────────────────────────────────
-ALL_STEPS=(providers storage eventgrid cosmos keyvault identity summary)
+ALL_STEPS=(providers storage eventgrid cosmos keyvault identity environment api indexer summary)
 STEPS=("$@")
 ((${#STEPS[@]})) || STEPS=("${ALL_STEPS[@]}")
 for step in "${STEPS[@]}"; do
   declare -F "step_${step//-/_}" >/dev/null ||
-    die "unknown step '$step' (steps: ${ALL_STEPS[*]} check-eventgrid)"
+    die "unknown step '$step' (steps: ${ALL_STEPS[*]} check-eventgrid check-api)"
 done
 
 SUBSCRIPTION=$(azv account show --query name -o tsv) || die "not signed in: run az login"

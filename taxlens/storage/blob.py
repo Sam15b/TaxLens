@@ -4,8 +4,8 @@
 
 - ``AZURE_STORAGE_CONNECTION_STRING`` set (Azurite, or a local test account): use it, and create
   the container if it is missing. Only local setups do that; in Azure the container is provisioned.
-- else ``AZURE_STORAGE_ACCOUNT_URL`` set: ``DefaultAzureCredential`` with the user-assigned
-  identity ``AZURE_CLIENT_ID`` (the Container Apps identity, or your ``az login`` on a laptop).
+- else ``AZURE_STORAGE_ACCOUNT_URL`` set: the shared ``azure_credential()`` (``credentials.py``):
+  the user-assigned identity ``AZURE_CLIENT_ID`` in Azure, your ``az login`` on a laptop.
 - else: ``UnconfiguredBlobStore``. Uploads and downloads fail with a clear message; a delete has
   nothing to delete and says so, so ``DELETE /documents`` still works for local-path documents
   registered by ``scripts/seed_index.py``.
@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from taxlens.config import settings
+from taxlens.storage.credentials import azure_credential
 
 log = logging.getLogger(__name__)
 
@@ -81,7 +82,8 @@ class AzureBlobStore:
                 container.create_container()
             return cls(container)
         if settings.azure_storage_account_url:
-            service = BlobServiceClient(settings.azure_storage_account_url, credential=credential())
+            url = settings.azure_storage_account_url
+            service = BlobServiceClient(url, credential=azure_credential())
             return cls(service.get_container_client(settings.blob_container))
         raise RuntimeError(NOT_CONFIGURED)
 
@@ -124,14 +126,6 @@ class UnconfiguredBlobStore:
     def delete(self, path: str) -> bool:
         log.warning("blob storage is not configured: nothing deleted")
         return False
-
-
-def credential() -> Any:
-    """Managed identity in Azure (``AZURE_CLIENT_ID`` picks the user-assigned one), ``az login``
-    on a laptop. Shared by the blob and queue clients."""
-    from azure.identity import DefaultAzureCredential
-
-    return DefaultAzureCredential(managed_identity_client_id=settings.azure_client_id)
 
 
 def storage_configured() -> bool:

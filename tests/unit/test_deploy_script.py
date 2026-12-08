@@ -78,6 +78,15 @@ class Deploy:
             newline="\n",
         )
         fake.chmod(0o755)
+        # check-api's curl (CURL): logs its arguments, fails while FAKE_CURL_FAIL is set.
+        curl = bin_dir / "curl"
+        curl.write_text(
+            '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >>"$FAKE_CURL_LOG"\n'
+            "[[ -z ${FAKE_CURL_FAIL:-} ]]\n",
+            newline="\n",
+        )
+        curl.chmod(0o755)
+        self.curl_log = tmp / "curl.log"
         self.config = tmp / "config.env"
         self.config.write_text("SUFFIX=abc123\n", encoding="utf-8")
         self.state = tmp / "state.json"
@@ -87,9 +96,16 @@ class Deploy:
             "RETRY_WAIT": "0",
             "FAKE_AZ_STATE": self.state.as_posix(),
             "FAKE_AZ_LOG": (tmp / "calls.jsonl").as_posix(),
+            "FAKE_CURL_LOG": self.curl_log.as_posix(),
+            # Git Bash puts its own bin directories before ours on PATH: name the fake directly.
+            "CURL": curl.as_posix(),
+            "PROBE_WAIT": "0",
             # Not from the developer's shell: each test says which keys it has.
             **dict.fromkeys(API_KEY_VARS, ""),
             "COSMOS_FREE_TIER": "",
+            "IMAGE": "",
+            "PINECONE_INDEX": "",
+            "CONTAINERAPPS_LOGS": "",
         }
 
     def __call__(self, *steps: str, **env: str) -> Run:
@@ -358,3 +374,174 @@ def test_summary_prints_what_day_20_needs(provisioned: Provisioned) -> None:
     assert "AZURE_CLIENT_ID=client-id-taxlens" in out
     assert "COSMOS_ENDPOINT=https://cosmos-taxlens-abc123.documents.azure.com:443/" in out
     assert "AZURE_STORAGE_QUEUE_URL=https://sttaxlensabc123.queue.core.windows.net" in out
+
+
+# ── Container Apps ──────────────────────────────────────────────────
+IMAGE = "ghcr.io/sam15b/taxlens:manual-1"
+IDENTITY = "/subscriptions/sub/resourceGroups/rg/providers/fake/id-taxlens"
+API_SECRETS = ["jwt-secret", "pinecone-api-key", "google-api-key", "groq-api-key"]
+API_SECRETS += ["langsmith-api-key"]
+
+
+def values(call: list[str], name: str) -> list[str]:
+    """Every value after a multi-value flag such as --env-vars, up to the next flag."""
+    out = []
+    for word in call[call.index(name) + 1 :]:
+        if word.startswith("-"):
+            break
+        out.append(word)
+    return out
+
+
+def env_vars(call: list[str]) -> dict[str, str]:
+    return dict(v.split("=", 1) for v in values(call, "--env-vars"))
+
+
+def test_environment_keeps_logs_in_log_analytics_by_default(provisioned: Provisioned) -> None:
+    [env] = provisioned.first.created("containerapp", "env")
+    assert flag(env, "-n") == "cae-taxlens"
+    assert "--logs-destination" not in env  # az makes the Log Analytics workspace
+
+
+def test_environment_without_logs(deploy: Deploy) -> None:
+    run = deploy("providers", "environment", CONTAINERAPPS_LOGS="none")
+    assert run.code == 0, run.output
+    [env] = run.created("containerapp", "env")
+    assert flag(env, "--logs-destination") == "none"
+
+
+def test_api_app_scales_to_zero_on_the_free_grant(provisioned: Provisioned) -> None:
+    [api] = provisioned.first.created("containerapp")
+    assert flag(api, "-n") == "ca-taxlens-api"
+    assert flag(api, "--image") == IMAGE
+    assert flag(api, "--environment") == "cae-taxlens"
+    assert flag(api, "--user-assigned") == IDENTITY
+    assert (flag(api, "--ingress"), flag(api, "--target-port")) == ("external", "8000")
+    assert (flag(api, "--cpu"), flag(api, "--memory")) == ("1", "2Gi")
+    assert (flag(api, "--min-replicas"), flag(api, "--max-replicas")) == ("0", "1")
+    assert "--registry-password" not in api  # the GHCR package is public
+
+
+def test_api_reads_secrets_from_key_vault_with_the_identity(provisioned: Provisioned) -> None:
+    [api] = provisioned.first.created("containerapp")
+    refs = values(api, "--secrets")
+    vault = "https://kv-taxlens-abc123.vault.azure.net/secrets"
+    assert refs == [f"{s}=keyvaultref:{vault}/{s},identityref:{IDENTITY}" for s in API_SECRETS]
+    env = env_vars(api)
+    assert env["JWT_SECRET"] == "secretref:jwt-secret"
+    assert env["GROQ_API_KEY"] == "secretref:groq-api-key"
+    assert env["PINECONE_API_KEY"] == "secretref:pinecone-api-key"
+    # The storage connection string is only for the KEDA scaler: the app uses the identity.
+    assert not any("storage-conn" in v for v in refs + list(env.values()))
+    assert "AZURE_STORAGE_CONNECTION_STRING" not in env and "COSMOS_KEY" not in env
+
+
+def test_api_runs_against_cosmos_pinecone_prod_and_the_identity(provisioned: Provisioned) -> None:
+    [api] = provisioned.first.created("containerapp")
+    env = env_vars(api)
+    assert env["APP_ENV"] == "prod" and env["DB_BACKEND"] == "cosmos"
+    assert env["COSMOS_ENDPOINT"] == "https://cosmos-taxlens-abc123.documents.azure.com:443/"
+    assert env["PINECONE_INDEX"] == "taxlens-prod"
+    assert env["AZURE_CLIENT_ID"] == "client-id-taxlens"
+    assert env["AZURE_STORAGE_ACCOUNT_URL"] == "https://sttaxlensabc123.blob.core.windows.net"
+    assert env["AZURE_STORAGE_QUEUE_URL"] == "https://sttaxlensabc123.queue.core.windows.net"
+    assert env["PHOENIX_COLLECTOR_ENDPOINT"] == ""
+
+
+def test_api_refuses_to_start_without_its_secrets(deploy: Deploy) -> None:
+    steps = ("providers", "storage", "cosmos", "keyvault", "identity", "environment", "api")
+    run = deploy(*steps, GROQ_API_KEY=API_KEYS["GROQ_API_KEY"])
+    assert run.code != 0
+    assert "has no pinecone-api-key google-api-key langsmith-api-key" in run.output
+    assert run.created("containerapp") == []
+
+
+def test_a_new_image_only_updates_the_api(deploy: Deploy) -> None:
+    assert deploy(**API_KEYS).code == 0
+    run = deploy("api", IMAGE="ghcr.io/sam15b/taxlens:manual-2")
+    assert run.code == 0, run.output
+    [update] = run.mutations()
+    assert command(update) == ["containerapp", "update"]
+    assert flag(update, "--image") == "ghcr.io/sam15b/taxlens:manual-2"
+    assert f"image {IMAGE} -> ghcr.io/sam15b/taxlens:manual-2" in run.output
+    assert deploy("api", IMAGE="ghcr.io/sam15b/taxlens:manual-2").mutations() == []
+
+
+def test_check_api_waits_for_health(deploy: Deploy) -> None:
+    assert deploy(**API_KEYS).code == 0
+    run = deploy("check-api")
+    assert run.code == 0, run.output
+    url = "https://ca-taxlens-api.fake.centralindia.azurecontainerapps.io"
+    assert f"{url}/health answered" in run.output
+    assert deploy.curl_log.read_text(encoding="utf-8").split()[-1] == f"{url}/health"
+    assert run.mutations() == []
+
+
+def test_check_api_fails_when_health_never_answers(deploy: Deploy) -> None:
+    assert deploy(**API_KEYS).code == 0
+    run = deploy("check-api", FAKE_CURL_FAIL="1", CHECK_TRIES="3")
+    assert run.code != 0 and "didn't answer" in run.output
+    assert len(deploy.curl_log.read_text(encoding="utf-8").splitlines()) == 3
+
+
+def test_summary_prints_the_api_url(provisioned: Provisioned) -> None:
+    out = provisioned.second.output
+    url = "https://ca-taxlens-api.fake.centralindia.azurecontainerapps.io/docs"
+    assert f"API: {url} (image {IMAGE})" in out
+
+
+def test_indexer_job_is_started_by_the_ingest_queue(provisioned: Provisioned) -> None:
+    [job] = provisioned.first.created("containerapp", "job")
+    assert flag(job, "-n") == "caj-taxlens-indexer"
+    assert flag(job, "--environment") == "cae-taxlens"
+    assert flag(job, "--trigger-type") == "Event"
+    assert flag(job, "--scale-rule-type") == "azure-queue"
+    assert values(job, "--scale-rule-metadata") == [
+        "accountName=sttaxlensabc123",
+        "queueName=ingest-jobs",
+        "queueLength=1",
+    ]
+    assert flag(job, "--scale-rule-auth") == "connection=storage-conn"
+    assert (flag(job, "--min-executions"), flag(job, "--max-executions")) == ("0", "2")
+    assert flag(job, "--replica-timeout") == "3600"
+    assert flag(job, "--replica-retry-limit") == "0"  # the queue retries, not the job
+
+
+def test_indexer_job_runs_the_worker_once_with_the_identity(provisioned: Provisioned) -> None:
+    [job] = provisioned.first.created("containerapp", "job")
+    assert flag(job, "--image") == IMAGE
+    assert flag(job, "--mi-user-assigned") == IDENTITY
+    assert (flag(job, "--cpu"), flag(job, "--memory")) == ("1", "2Gi")
+    assert values(job, "--command") == ["taxlens-indexer"]
+    assert "--args" not in job
+    vault = "https://kv-taxlens-abc123.vault.azure.net/secrets"
+    assert values(job, "--secrets") == [
+        f"{s}=keyvaultref:{vault}/{s},identityref:{IDENTITY}"
+        for s in ("jwt-secret", "pinecone-api-key", "storage-conn")
+    ]
+    env = env_vars(job)
+    assert env["PINECONE_API_KEY"] == "secretref:pinecone-api-key"
+    assert env["JWT_SECRET"] == "secretref:jwt-secret"
+    # No LLM keys, and no connection string for the worker: blob, queue and Cosmos use the identity.
+    assert not {"GOOGLE_API_KEY", "GROQ_API_KEY", "LANGSMITH_API_KEY"} & env.keys()
+    assert "secretref:storage-conn" not in env.values()
+    assert env["DB_BACKEND"] == "cosmos" and env["PINECONE_INDEX"] == "taxlens-prod"
+    assert env["AZURE_CLIENT_ID"] == "client-id-taxlens"
+    assert env["AZURE_STORAGE_QUEUE_URL"] == "https://sttaxlensabc123.queue.core.windows.net"
+
+
+def test_a_new_image_updates_api_and_indexer(deploy: Deploy) -> None:
+    assert deploy(**API_KEYS).code == 0
+    run = deploy("api", "indexer", IMAGE="ghcr.io/sam15b/taxlens:manual-2")
+    assert run.code == 0, run.output
+    assert [command(c) for c in run.mutations()] == [
+        ["containerapp", "update"],
+        ["containerapp", "job", "update"],
+    ]
+    assert {flag(c, "--image") for c in run.mutations()} == {"ghcr.io/sam15b/taxlens:manual-2"}
+
+
+def test_the_image_has_the_indexer_launcher() -> None:
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "/usr/local/bin/taxlens-indexer" in dockerfile
+    assert "exec python -m taxlens.worker.indexer --once" in dockerfile
