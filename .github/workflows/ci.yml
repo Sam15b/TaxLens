@@ -7,9 +7,10 @@ on:
   push:
     branches: [main]
 
+# A newer PR push cancels the older run; on main every run finishes (a deploy is never cut short).
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -167,3 +168,68 @@ jobs:
             exit 1
           }
           echo "pushed ${{ steps.image.outputs.image }} (public)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Main only: the new image goes to the API app (a new revision) and the indexer job. Azure trusts
+  # this repository's `production` environment through OIDC (docs/08 § 8.3): no Azure secret is
+  # stored in GitHub, only the ids of the app registration, tenant and subscription.
+  deploy:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write                            # OIDC
+    outputs:
+      fqdn: ${{ steps.verify.outputs.fqdn }}
+    env:
+      IMAGE: ${{ needs.build.outputs.image }}
+      RG: ${{ vars.AZURE_RESOURCE_GROUP || 'rg-taxlens' }}
+      API_APP: ${{ vars.API_APP || 'ca-taxlens-api' }}
+      INDEXER_JOB: ${{ vars.INDEXER_JOB || 'caj-taxlens-indexer' }}
+    steps:
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - run: az extension add --name containerapp --upgrade -y --only-show-errors
+      - name: Deploy the image
+        run: |
+          echo "deploying $IMAGE"
+          az containerapp update -n "$API_APP" -g "$RG" --image "$IMAGE" -o none
+          az containerapp job update -n "$INDEXER_JOB" -g "$RG" --image "$IMAGE" -o none
+      - id: verify
+        name: The new revision is active and runs this commit
+        run: |
+          revision=
+          for _ in $(seq 1 60); do
+            app=$(az containerapp show -n "$API_APP" -g "$RG" -o json)
+            latest=$(jq -r '.properties.latestRevisionName' <<<"$app")
+            ready=$(jq -r '.properties.latestReadyRevisionName' <<<"$app")
+            rev=$(az containerapp revision show -n "$API_APP" -g "$RG" --revision "$latest" -o json)
+            state=$(jq -r '.properties.provisioningState' <<<"$rev")
+            [[ $state == Failed ]] && { echo "::error::revision $latest failed to provision"; exit 1; }
+            if [[ $latest == "$ready" && $(jq -r '.properties.active' <<<"$rev") == true ]]; then
+              revision=$latest; break
+            fi
+            echo "waiting for $latest (provisioning: $state, latest ready: $ready)"
+            sleep 10
+          done
+          [[ -n $revision ]] || { echo "::error::$latest did not become ready in 10 minutes"; exit 1; }
+          image=$(jq -r '.properties.template.containers[0].image' <<<"$rev")
+          [[ $image == "$IMAGE" ]] || { echo "::error::revision $revision runs $image, not $IMAGE"; exit 1; }
+          job_image=$(az containerapp job show -n "$INDEXER_JOB" -g "$RG" \
+            --query 'properties.template.containers[0].image' -o tsv)
+          [[ $job_image == "$IMAGE" ]] || { echo "::error::$INDEXER_JOB runs $job_image, not $IMAGE"; exit 1; }
+          fqdn=$(jq -r '.properties.configuration.ingress.fqdn' <<<"$app")
+          echo "fqdn=$fqdn" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Deployed"
+            echo "- image: \`$IMAGE\`"
+            echo "- API revision: \`$revision\` (active) at https://$fqdn"
+            echo "- indexer job: \`$INDEXER_JOB\` runs the same image"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
