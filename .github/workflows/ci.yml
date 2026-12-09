@@ -1,5 +1,5 @@
-# Starter pipeline: lint + tests. The eval gate, Docker build and deploy jobs are added in
-# week 4. The target pipeline is in docs/08-deployment-cicd.md § 8.4.
+# Lint + tests, the Cosmos contract tests, and the image: built on every PR, pushed to GHCR from
+# main. The eval gate arrives on day 22. The pipeline is described in docs/08-deployment-cicd.md § 8.4.
 name: ci
 
 on:
@@ -66,11 +66,19 @@ jobs:
       - run: uv run pytest -m cosmos -v
 
   # The image the compose stack and Azure run: builds with baked models, migrates and serves /health.
+  # It fills the GitHub Actions layer cache that the `build` job pushes from.
   docker-image:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t taxlens:ci .
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          tags: taxlens:ci
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
       - name: Image size
         run: docker image ls taxlens:ci --format 'taxlens:ci image size {{.Size}}' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Migrations run and the API becomes healthy
@@ -93,3 +101,69 @@ jobs:
           print('models load offline')"
       - name: The indexer job's launcher runs the worker
         run: docker run --rm --network none taxlens:ci taxlens-indexer --help | grep -- '--once'
+
+  # The image Azure runs, tagged sha-<full commit sha> (plus latest on main). Pull requests build it
+  # without pushing; main pushes it, once the tests and the image checks above have passed.
+  build:
+    needs: [lint-test, docker-image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+    env:
+      PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - id: meta
+        uses: docker/metadata-action@v5          # lower-cases the name for GHCR, adds OCI labels
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha,format=long
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+      - id: image
+        name: Image name
+        run: |
+          repo=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/$repo:sha-${{ github.sha }}" >> "$GITHUB_OUTPUT"
+      - if: env.PUSH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # A tag is never pushed twice: re-running a workflow deploys the bits it pushed the first time.
+      - id: exists
+        if: env.PUSH == 'true'
+        name: Is this commit's tag already pushed?
+        run: |
+          if docker buildx imagetools inspect "${{ steps.image.outputs.image }}" >/dev/null 2>&1; then
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+            echo "${{ steps.image.outputs.image }} is already pushed: not rebuilt" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - if: steps.exists.outputs.pushed != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ env.PUSH == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # Container Apps pulls without registry credentials, so the package must stay public.
+      - if: env.PUSH == 'true'
+        name: The image can be pulled anonymously
+        run: |
+          repo=${{ steps.image.outputs.repo }}
+          token=$(curl -fsS "https://ghcr.io/token?scope=repository:$repo:pull&service=ghcr.io" | jq -r .token)
+          curl -fsS -o /dev/null --head -H "Authorization: Bearer $token" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
+            "https://ghcr.io/v2/$repo/manifests/sha-${{ github.sha }}" || {
+            echo "::error::ghcr.io/$repo is not public: Container Apps can't pull it. Package settings -> Change visibility -> Public."
+            exit 1
+          }
+          echo "pushed ${{ steps.image.outputs.image }} (public)" | tee -a "$GITHUB_STEP_SUMMARY"
