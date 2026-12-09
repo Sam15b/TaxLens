@@ -235,7 +235,7 @@ and the audit log keeps only a hash of it. `start` / `end` are positions in the 
 | Endpoint | Returns |
 |----------|---------|
 | `GET /health` | `{"status": "ok"}`. The process is alive (liveness probe) |
-| `GET /ready` | Checks the repository (SQLite / Cosmos), Pinecone (`describe_index_stats`), Blob, and that the dense + sparse models are loaded; 503 if not (readiness probe) |
+| `GET /ready` | Checks the repository (SQLite / Cosmos), Pinecone (`describe_index_stats`), the Blob container, and that the dense + sparse models are loaded (the first call loads them). `{"status": "ready", "checks": {"repository": "ok", ...}, "failing": []}`, or 503 with `status` `not_ready` and the failing checks (`failed` / `timeout`; the reasons are only logged). Results are cached 30 s, failures 5 s (readiness probe) |
 
 ## 5.8 Pydantic schemas (starting point)
 

@@ -111,6 +111,10 @@ class AzureBlobStore:
     def exists(self, path: str) -> bool:
         return bool(self.container.get_blob_client(path).exists())
 
+    def container_exists(self) -> bool:
+        """For ``GET /ready``: the container is there and the identity may read it."""
+        return bool(self.container.exists())
+
 
 class UnconfiguredBlobStore:
     """No storage account configured: there are no uploaded blobs to read or delete."""
