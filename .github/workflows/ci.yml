@@ -1,5 +1,6 @@
-# Lint + tests, the Cosmos contract tests, and the image: built on every PR, pushed to GHCR from
-# main. The eval gate arrives on day 22. The pipeline is described in docs/08-deployment-cicd.md § 8.4.
+# Lint + tests, secret scanning, the Cosmos contract tests and the image on every PR. On main the
+# image is pushed to GHCR, deployed to Azure Container Apps and smoke-tested. The eval gate
+# arrives on day 22. The pipeline is described in docs/08-deployment-cicd.md § 8.4.
 name: ci
 
 on:
@@ -38,6 +39,19 @@ jobs:
       - run: uv run mypy taxlens
       - run: shellcheck infra/deploy.sh   # preinstalled on ubuntu-latest
       - run: uv run pytest --cov=taxlens --cov-report=term
+
+  # Secret scanning of the commits a PR or a push to main adds (the pre-commit hook covers local
+  # commits). Known false positives are listed by fingerprint in .gitleaksignore.
+  gitleaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0                       # the action scans commit ranges
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: false      # findings go to the job summary; no PR write access
 
   # Repository contract tests on the Cosmos DB Linux emulator (HTTP, a throwaway database per test).
   cosmos:
@@ -106,7 +120,7 @@ jobs:
   # The image Azure runs, tagged sha-<full commit sha> (plus latest on main). Pull requests build it
   # without pushing; main pushes it, once the tests and the image checks above have passed.
   build:
-    needs: [lint-test, docker-image]
+    needs: [lint-test, gitleaks, docker-image]
     runs-on: ubuntu-latest
     permissions:
       contents: read

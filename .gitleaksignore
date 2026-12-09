@@ -1,0 +1,8 @@
+# Findings gitleaks may ignore (one fingerprint per line: commit:file:rule:line).
+#
+# Azurite's well-known development account key, which Microsoft publishes for the local
+# emulator (it opens nothing in Azure), in the first commit's local-setup files:
+153c9e1c737c74bd0bd31c78a5e6eaaf6ead09ca:.env.example:generic-api-key:42
+153c9e1c737c74bd0bd31c78a5e6eaaf6ead09ca:docker-compose.yml:generic-api-key:4
+153c9e1c737c74bd0bd31c78a5e6eaaf6ead09ca:docs/03-local-setup.md:generic-api-key:128
+153c9e1c737c74bd0bd31c78a5e6eaaf6ead09ca:docs/03-local-setup.md:generic-api-key:193
