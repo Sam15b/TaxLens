@@ -254,15 +254,36 @@ az ad app federated-credential create --id $APP_ID --parameters '{
 }'
 ```
 
-GitHub repository settings:
+GitHub repository settings (step by step, with checks: [runbook](runbook.md) § 3.1):
 
-- **Secrets:** `AZURE_CLIENT_ID` (= `$APP_ID`), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
-  `GOOGLE_API_KEY`, `GROQ_API_KEY`, `PINECONE_API_KEY`, `LANGSMITH_API_KEY`
 - **Environment** `production`, with yourself as required reviewer if you want a manual approval
-  before deploys
-- **Branch protection** on `main`: require PRs and the `lint`, `test` and `eval` checks
+  before deploys. Its secrets: `AZURE_CLIENT_ID` (= `$APP_ID`), `AZURE_TENANT_ID`,
+  `AZURE_SUBSCRIPTION_ID`, and `SMOKE_TOKEN`, an `ask`-only token of a smoke-test service account
+  (`scripts/issue_token.py`, runbook § 3.2)
+- **Repository secrets** for the eval job: `GOOGLE_API_KEY`, `GROQ_API_KEY`, `PINECONE_API_KEY`,
+  `LANGSMITH_API_KEY`
+- **GHCR:** the `taxlens` package gives this repository *Write* under *Manage Actions access*,
+  and stays public
+- **Branch protection** on `main`: require PRs and the `lint-test`, `gitleaks` and (day 22)
+  `eval` checks
 
 ## 8.4 Pipeline: `.github/workflows/ci.yml`
+
+The listing below is the target. The workflow in the repo runs `lint-test`, `gitleaks`, `cosmos`
+(the repository contract tests on the emulator) and `docker-image` on every PR, then
+`build → deploy → smoke`; the `eval` job arrives on day 22. Where it differs from the outline:
+
+- `build` needs `lint-test`, `gitleaks` and `docker-image` (which tests the image and fills the
+  GHA layer cache that `build` reuses). On `main` it skips the push when `sha-<sha>` is already in
+  GHCR (a re-run deploys the same bits), and fails if the package can't be pulled anonymously.
+- `deploy` names come from repository variables (`AZURE_RESOURCE_GROUP`, `API_APP`, `INDEXER_JOB`)
+  with the defaults above. After the two updates it waits until the latest revision is the latest
+  *ready* one and active, and checks that it and the job run exactly the SHA image. Deploys queue
+  (`concurrency: deploy-production`), and only PR runs cancel each other.
+- `smoke` is its own job: `scripts/smoke.sh` with `SMOKE_TOKEN` polls `/ready` for up to 3 minutes,
+  checks `/health`, and asks one question as the smoke-test account.
+- `/ready` (docs/05 § 5.7) checks the repository, Pinecone, the blob container and the models,
+  so a revision that can't reach a dependency fails the smoke test, not the first user.
 
 ```yaml
 name: ci

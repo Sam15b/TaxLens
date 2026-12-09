@@ -1,5 +1,6 @@
-# Starter pipeline: lint + tests. The eval gate, Docker build and deploy jobs are added in
-# week 4. The target pipeline is in docs/08-deployment-cicd.md § 8.4.
+# Lint + tests, secret scanning, the Cosmos contract tests and the image on every PR. On main the
+# image is pushed to GHCR, deployed to Azure Container Apps and smoke-tested. The eval gate
+# arrives on day 22. The pipeline is described in docs/08-deployment-cicd.md § 8.4.
 name: ci
 
 on:
@@ -7,9 +8,10 @@ on:
   push:
     branches: [main]
 
+# A newer PR push cancels the older run; on main every run finishes (a deploy is never cut short).
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -37,6 +39,19 @@ jobs:
       - run: uv run mypy taxlens
       - run: shellcheck infra/deploy.sh   # preinstalled on ubuntu-latest
       - run: uv run pytest --cov=taxlens --cov-report=term
+
+  # Secret scanning of the commits a PR or a push to main adds (the pre-commit hook covers local
+  # commits). Known false positives are listed by fingerprint in .gitleaksignore.
+  gitleaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0                       # the action scans commit ranges
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: false      # findings go to the job summary; no PR write access
 
   # Repository contract tests on the Cosmos DB Linux emulator (HTTP, a throwaway database per test).
   cosmos:
@@ -66,11 +81,19 @@ jobs:
       - run: uv run pytest -m cosmos -v
 
   # The image the compose stack and Azure run: builds with baked models, migrates and serves /health.
+  # It fills the GitHub Actions layer cache that the `build` job pushes from.
   docker-image:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t taxlens:ci .
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          tags: taxlens:ci
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
       - name: Image size
         run: docker image ls taxlens:ci --format 'taxlens:ci image size {{.Size}}' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Migrations run and the API becomes healthy
@@ -93,3 +116,153 @@ jobs:
           print('models load offline')"
       - name: The indexer job's launcher runs the worker
         run: docker run --rm --network none taxlens:ci taxlens-indexer --help | grep -- '--once'
+
+  # The image Azure runs, tagged sha-<full commit sha> (plus latest on main). Pull requests build it
+  # without pushing; main pushes it, once the tests and the image checks above have passed.
+  build:
+    needs: [lint-test, gitleaks, docker-image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+    env:
+      PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - id: meta
+        uses: docker/metadata-action@v5          # lower-cases the name for GHCR, adds OCI labels
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha,format=long
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+      - id: image
+        name: Image name
+        run: |
+          repo=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/$repo:sha-${{ github.sha }}" >> "$GITHUB_OUTPUT"
+      - if: env.PUSH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # A tag is never pushed twice: re-running a workflow deploys the bits it pushed the first time.
+      - id: exists
+        if: env.PUSH == 'true'
+        name: Is this commit's tag already pushed?
+        run: |
+          if docker buildx imagetools inspect "${{ steps.image.outputs.image }}" >/dev/null 2>&1; then
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+            echo "${{ steps.image.outputs.image }} is already pushed: not rebuilt" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - if: steps.exists.outputs.pushed != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ env.PUSH == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # Container Apps pulls without registry credentials, so the package must stay public.
+      - if: env.PUSH == 'true'
+        name: The image can be pulled anonymously
+        run: |
+          repo=${{ steps.image.outputs.repo }}
+          token=$(curl -fsS "https://ghcr.io/token?scope=repository:$repo:pull&service=ghcr.io" | jq -r .token)
+          curl -fsS -o /dev/null --head -H "Authorization: Bearer $token" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
+            "https://ghcr.io/v2/$repo/manifests/sha-${{ github.sha }}" || {
+            echo "::error::ghcr.io/$repo is not public: Container Apps can't pull it. Package settings -> Change visibility -> Public."
+            exit 1
+          }
+          echo "pushed ${{ steps.image.outputs.image }} (public)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Main only: the new image goes to the API app (a new revision) and the indexer job. Azure trusts
+  # this repository's `production` environment through OIDC (docs/08 § 8.3): no Azure secret is
+  # stored in GitHub, only the ids of the app registration, tenant and subscription.
+  deploy:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write                            # OIDC
+    outputs:
+      fqdn: ${{ steps.verify.outputs.fqdn }}
+    env:
+      IMAGE: ${{ needs.build.outputs.image }}
+      RG: ${{ vars.AZURE_RESOURCE_GROUP || 'rg-taxlens' }}
+      API_APP: ${{ vars.API_APP || 'ca-taxlens-api' }}
+      INDEXER_JOB: ${{ vars.INDEXER_JOB || 'caj-taxlens-indexer' }}
+    steps:
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - run: az extension add --name containerapp --upgrade -y --only-show-errors
+      - name: Deploy the image
+        run: |
+          echo "deploying $IMAGE"
+          az containerapp update -n "$API_APP" -g "$RG" --image "$IMAGE" -o none
+          az containerapp job update -n "$INDEXER_JOB" -g "$RG" --image "$IMAGE" -o none
+      - id: verify
+        name: The new revision is active and runs this commit
+        run: |
+          revision=
+          for _ in $(seq 1 60); do
+            app=$(az containerapp show -n "$API_APP" -g "$RG" -o json)
+            latest=$(jq -r '.properties.latestRevisionName' <<<"$app")
+            ready=$(jq -r '.properties.latestReadyRevisionName' <<<"$app")
+            rev=$(az containerapp revision show -n "$API_APP" -g "$RG" --revision "$latest" -o json)
+            state=$(jq -r '.properties.provisioningState' <<<"$rev")
+            [[ $state == Failed ]] && { echo "::error::revision $latest failed to provision"; exit 1; }
+            if [[ $latest == "$ready" && $(jq -r '.properties.active' <<<"$rev") == true ]]; then
+              revision=$latest; break
+            fi
+            echo "waiting for $latest (provisioning: $state, latest ready: $ready)"
+            sleep 10
+          done
+          [[ -n $revision ]] || { echo "::error::$latest did not become ready in 10 minutes"; exit 1; }
+          image=$(jq -r '.properties.template.containers[0].image' <<<"$rev")
+          [[ $image == "$IMAGE" ]] || { echo "::error::revision $revision runs $image, not $IMAGE"; exit 1; }
+          job_image=$(az containerapp job show -n "$INDEXER_JOB" -g "$RG" \
+            --query 'properties.template.containers[0].image' -o tsv)
+          [[ $job_image == "$IMAGE" ]] || { echo "::error::$INDEXER_JOB runs $job_image, not $IMAGE"; exit 1; }
+          fqdn=$(jq -r '.properties.configuration.ingress.fqdn' <<<"$app")
+          echo "fqdn=$fqdn" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Deployed"
+            echo "- image: \`$IMAGE\`"
+            echo "- API revision: \`$revision\` (active) at https://$fqdn"
+            echo "- indexer job: \`$INDEXER_JOB\` runs the same image"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The revision that deploy just made: /ready through the cold start (up to 3 min), /health, and
+  # an /ask as the smoke-test service account. SMOKE_TOKEN has the ask scope only
+  # (scripts/issue_token.py, docs/runbook.md § 3); the smoke test writes nothing but its audit row.
+  smoke:
+    needs: deploy
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Smoke test
+        env:
+          API_URL: https://${{ needs.deploy.outputs.fqdn }}
+          SMOKE_TOKEN: ${{ secrets.SMOKE_TOKEN }}
+          READY_TIMEOUT: "180"
+        run: |
+          [[ -n $SMOKE_TOKEN ]] || { echo "::error::the production environment has no SMOKE_TOKEN secret"; exit 1; }
+          set -o pipefail   # tee must not hide a failure
+          bash scripts/smoke.sh | tee -a "$GITHUB_STEP_SUMMARY"

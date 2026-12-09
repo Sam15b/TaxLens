@@ -772,6 +772,20 @@ set is refused or neutralised; `docker compose up` gives a working stack.
 > image, and only when `IMAGE` changed. [docs/runbook.md](runbook.md) has the deployment order,
 > logs, rollback and clean-up. Still to do (#29): publishing the image, the real run, the two
 > Pinecone indexes, the corpus bulk-load, and the cold-start and indexing times in the runbook.
+>
+> **Progress (2026-12-09):** Sprint 4 day 21 is done in code. `ci.yml` now runs `lint-test`,
+> `gitleaks`, `cosmos` and `docker-image` on every PR, then `build → deploy → smoke`: `build` tags
+> the image `sha-<full sha>` (+ `latest`) with the GHA layer cache, pushes only on `main`, never
+> pushes a tag twice and checks the package is still public; `deploy` logs in with OIDC
+> (`environment: production`, no Azure secret in GitHub), updates the API app and indexer job,
+> and waits until the new revision is active and runs that tag; `smoke` runs
+> `scripts/smoke.sh` with an `ask`-only `SMOKE_TOKEN` (`scripts/issue_token.py`): `/ready` through
+> the cold start, `/health`, one `/ask`. `GET /ready` really checks the repository, Pinecone, the
+> blob container and the models (parallel, 15 s timeout, cached 30 s; 503 names the failing
+> checks). A full-history gitleaks scan passes (`.gitleaksignore` lists the Azurite dev key).
+> Runbook § 3 has the one-time setup and rollback. Still to do (#29): the Entra app and
+> federated credential, the `production` environment and its secrets, GHCR Actions access,
+> branch protection, and the first green `build → deploy → smoke` run on a merge.
 
 - [x] `infra/deploy.sh`, part 1: RG, Storage (container + 2 queues), Event Grid subscription,
       Cosmos DB (free tier, containers, data-plane RBAC), Key Vault, managed identity (written and
@@ -780,10 +794,13 @@ set is refused or neutralised; `docker compose up` gives a working stack.
       against a fake `az`; the first real run is still to do)
 - [ ] Pinecone indexes `taxlens-ci` and `taxlens-prod`; API key in Key Vault
 - [x] Storage, Cosmos and Key Vault clients use `DefaultAzureCredential` when no key/connection string is set
-- [ ] GitHub OIDC federated credential (no Azure secrets in GitHub)
-- [ ] `.github/workflows/ci.yml`: lint → test → eval → build → deploy
+- [ ] GitHub OIDC federated credential (no Azure secrets in GitHub) (the workflow side is done:
+      `azure/login@v2` with `id-token: write`; creating the credential is on #29)
+- [ ] `.github/workflows/ci.yml`: lint → test → eval → build → deploy (all but `eval`, which is
+      day 22; plus `gitleaks` and `smoke`)
 - [ ] `eval/check_thresholds.py` + `baseline.json`; the PR comment shows the eval delta
-- [ ] Smoke test after deploy (`/health`, one `/ask`)
+- [x] Smoke test after deploy (`/ready`, `/health`, one `/ask`) (written and tested against a
+      fake API; the first real run is still to do)
 - [ ] Budget alert on the resource group
 
 Details: [Deployment & CI/CD](08-deployment-cicd.md).

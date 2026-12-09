@@ -133,6 +133,10 @@ class PineconeStore:
         """Delete a whole workspace (``index.delete(delete_all=True)`` on its namespace)."""
         self.index.delete(delete_all=True, namespace=namespace_for(workspace_id))
 
+    def ping(self) -> None:
+        """Raise unless the index answers (``GET /ready``): one cheap ``describe_index_stats``."""
+        self.index.describe_index_stats()
+
     def count(self, workspace_id: str) -> int:
         """Vectors in a workspace's namespace (eventually consistent: poll after upserts)."""
         stats = self.index.describe_index_stats()
