@@ -233,3 +233,22 @@ jobs:
             echo "- API revision: \`$revision\` (active) at https://$fqdn"
             echo "- indexer job: \`$INDEXER_JOB\` runs the same image"
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The revision that deploy just made: /ready through the cold start (up to 3 min), /health, and
+  # an /ask as the smoke-test service account. SMOKE_TOKEN has the ask scope only
+  # (scripts/issue_token.py, docs/runbook.md § 3); the smoke test writes nothing but its audit row.
+  smoke:
+    needs: deploy
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Smoke test
+        env:
+          API_URL: https://${{ needs.deploy.outputs.fqdn }}
+          SMOKE_TOKEN: ${{ secrets.SMOKE_TOKEN }}
+          READY_TIMEOUT: "180"
+        run: |
+          [[ -n $SMOKE_TOKEN ]] || { echo "::error::the production environment has no SMOKE_TOKEN secret"; exit 1; }
+          set -o pipefail   # tee must not hide a failure
+          bash scripts/smoke.sh | tee -a "$GITHUB_STEP_SUMMARY"

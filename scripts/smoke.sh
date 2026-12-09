@@ -5,12 +5,19 @@
 #   docker compose up -d --build && scripts/smoke.sh          # the compose stack
 #   SMOKE_LOCAL=1 scripts/smoke.sh                            # local uvicorn + worker
 #
+# With SMOKE_TOKEN set it checks a deployed revision instead (CI's smoke job), and writes nothing:
+# ready (up to READY_TIMEOUT s, the cold start) -> /health -> /ask with that token, which needs only
+# the ask scope (scripts/issue_token.py, docs/runbook.md § 3).
+#
+#   API_URL=https://<api fqdn> SMOKE_TOKEN=... scripts/smoke.sh
+#
 # Needs curl and python3 (JSON parsing). /ask and /review need an LLM key; indexing needs Pinecone.
 set -euo pipefail
 
 API_URL="${API_URL:-http://localhost:8000}"
 PDF="${PDF:-$(dirname "$0")/../tests/fixtures/sample_tds_certificate.pdf}"
 TIMEOUT="${TIMEOUT:-300}"
+READY_TIMEOUT="${READY_TIMEOUT:-180}"
 START=$(date +%s)
 
 PY="${PYTHON:-}"   # the first interpreter that runs (Windows has a python3 Store stub)
@@ -28,18 +35,35 @@ json() { "$PY" -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 # call METHOD PATH [JSON]: prints the body, fails on a non-2xx status
 call() {
   local out
-  out=$(curl -sS -w '\n%{http_code}' -X "$1" "$API_URL$2" \
-    -H "Authorization: Bearer $TOKEN" -H "X-Workspace-Id: $WORKSPACE_ID" \
+  out=$(curl -sS --max-time 120 -w '\n%{http_code}' -X "$1" "$API_URL$2" \
+    -H "Authorization: Bearer $TOKEN" ${WORKSPACE_ID:+-H "X-Workspace-Id: $WORKSPACE_ID"} \
     ${3:+-H "Content-Type: application/json" -d "$3"}) || fail "$1 $2: request failed"
   local code=${out##*$'\n'}
   [[ $code == 2* ]] || fail "$1 $2 -> HTTP $code ${out%$'\n'*}"
   printf '%s' "${out%$'\n'*}"
 }
 
-# 1) ready
-for _ in $(seq 1 60); do curl -fsS "$API_URL/ready" >/dev/null 2>&1 && break; sleep 2; done
-curl -fsS "$API_URL/ready" >/dev/null || fail "$API_URL/ready did not answer within 120 s"
+# 1) ready: a scaled-to-zero app takes a while to start, so keep asking until READY_TIMEOUT
+READY_DEADLINE=$(($(date +%s) + READY_TIMEOUT))
+until READY=$(curl -sS --fail-with-body --max-time 30 "$API_URL/ready" 2>&1); do
+  (($(date +%s) < READY_DEADLINE)) || fail "$API_URL/ready not ready within ${READY_TIMEOUT}s: $READY"
+  sleep 5
+done
 step "GET /ready"
+
+if [[ -n "${SMOKE_TOKEN:-}" ]]; then
+  # a deployed revision: probes plus one authenticated /ask (public corpus), nothing written
+  [[ $(curl -fsS --max-time 30 "$API_URL/health" | json 'd["status"]') == ok ]] \
+    || fail "GET /health did not say ok"
+  step "GET /health"
+  TOKEN=$SMOKE_TOKEN
+  WORKSPACE_ID=""
+  ANSWER=$(call POST /ask '{"question": "What is the TDS rate on rent under section 194I?"}')
+  [[ -n $(printf '%s' "$ANSWER" | json 'd["answer"]') ]] || fail "/ask returned no answer"
+  step "POST /ask (route $(printf '%s' "$ANSWER" | json 'd["route"]'))"
+  echo "SMOKE PASSED in $(($(date +%s) - START)) s"
+  exit 0
+fi
 
 # 2) user + workspace, password through stdin
 STAMP=$(date +%Y%m%d%H%M%S)
