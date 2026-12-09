@@ -41,8 +41,10 @@ names, phone numbers) **before** any text reaches an LLM.
 > first real run is still to do. Day 20: the same script deploys the API as a scale-to-zero
 > Container App and the indexer as a queue-triggered Container Apps Job, both running a public
 > GHCR image with a managed identity and Key Vault references (no keys in the apps); a
-> [runbook](docs/runbook.md) covers the first deployment, logs, rollback and clean-up. Next:
-> day 21, CI builds, deploys and smoke-tests every merge (OIDC)
+> [runbook](docs/runbook.md) covers the first deployment, logs, rollback and clean-up. Day 21: CI
+> builds every PR, and every merge to `main` pushes a `sha-<commit>` image, deploys it over OIDC
+> (no Azure secrets in GitHub) and smoke-tests the new revision; `/ready` checks every dependency
+> and gitleaks scans each change. Next: day 22, the eval gate as a required check
 > ([progress](docs/04-build-guide.md#week-4--azure--cicd-with-the-eval-gate)).
 
 ## Why it's interesting
