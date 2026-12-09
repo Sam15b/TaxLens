@@ -7,7 +7,7 @@
 #
 # With SMOKE_TOKEN set it checks a deployed revision instead (CI's smoke job), and writes nothing:
 # ready (up to READY_TIMEOUT s, the cold start) -> /health -> /ask with that token, which needs only
-# the ask scope (scripts/issue_token.py, docs/runbook.md § 3).
+# the ask scope (scripts/issue_token.py, docs/runbook.md § 3.2).
 #
 #   API_URL=https://<api fqdn> SMOKE_TOKEN=... scripts/smoke.sh
 #

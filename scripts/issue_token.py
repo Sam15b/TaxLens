@@ -10,7 +10,7 @@ The token is printed alone on stdout, so it can go straight into a secret withou
 
 It carries only the ``--scope`` scopes given (each one the user must hold) and the workspaces the
 user is a member of now. It is signed with ``JWT_SECRET``, so run it with the deployment's secret
-and repository: the steps are in docs/runbook.md § 3. Every request still re-checks the user, so
+and repository: the steps are in docs/runbook.md § 3.2. Every request still re-checks the user, so
 deactivating the account revokes the token before it expires; issue a new one to rotate it.
 """
 
@@ -38,7 +38,7 @@ def issue(repo: Repository, *, email: str, scopes: Sequence[str], days: int) -> 
     if not 1 <= days <= MAX_DAYS:
         raise TokenError(f"--days must be between 1 and {MAX_DAYS}")
     if len(settings.jwt_secret.get_secret_value().encode()) < 32:  # e.g. the "change-me" default
-        raise TokenError("JWT_SECRET is not the deployment's secret: see docs/runbook.md § 3")
+        raise TokenError("JWT_SECRET is not the deployment's secret: see docs/runbook.md § 3.2")
     user = repo.get_user_by_email(email.strip().lower())
     if user is None:
         raise TokenError(f"no user {email!r}: create it with scripts/create_user.py --service")

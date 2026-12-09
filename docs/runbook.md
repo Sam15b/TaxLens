@@ -116,25 +116,86 @@ What the common failures look like:
 
 ## 3. Deploying a new image, and rolling back
 
+Every merge to `main` deploys itself: the `ci` workflow builds the image, pushes
+`ghcr.io/sam15b/taxlens:sha-<full commit sha>` (and `latest`), sets it on the API app and the
+indexer job, checks that the new revision is active and runs that tag, then smoke-tests it
+(`/ready` through the cold start, `/health`, one `/ask`). The jobs are `build → deploy → smoke`
+in the run's graph; a red `smoke` means the new revision is live but broken: roll back (below).
+
 The API runs in single-revision mode: each image change makes a new revision, and traffic moves
 to it once it is healthy. The job has no revisions, only its current image.
 
+### 3.1 One-time setup for CI deploys
+
+Run once, after the first deployment (§ 1) works. Steps a and b are in docs/08 § 8.3.
+
+| # | Step | Check |
+|---|------|-------|
+| a | Entra app `gh-taxlens-deploy` + service principal, **Contributor** on `rg-taxlens` only | `az role assignment list --assignee <appId> -o table` shows one row |
+| b | Federated credential, subject `repo:Sam15b/TaxLens:environment:production` | `az ad app federated-credential list --id <appId>` |
+| c | GitHub > Settings > Environments > New environment `production` (optional: yourself as required reviewer, and *Deployment branches: main*) | It is listed |
+| d | Secrets on the `production` environment: `AZURE_CLIENT_ID` (the app id), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `SMOKE_TOKEN` (§ 3.2). None of them opens Azure on its own: OIDC needs this repository's run | `gh secret list --env production` |
+| e | GHCR lets this repository's workflows push: Packages > taxlens > Package settings > *Manage Actions access* > add `Sam15b/TaxLens` with role **Write** (the package was first pushed by hand, so it isn't linked yet). Keep visibility **Public** | The next `build` on `main` pushes; a private package fails its *pulled anonymously* step |
+| f | Optional repository variables `AZURE_RESOURCE_GROUP`, `API_APP`, `INDEXER_JOB` if you changed the names in `infra/config.env` (defaults: `rg-taxlens`, `ca-taxlens-api`, `caj-taxlens-indexer`) | — |
+| g | Branch protection on `main`: require a PR and the `lint-test` and `gitleaks` checks (`eval` once day 22 adds it) | A direct push to `main` is refused |
+
+The API keys (`PINECONE_API_KEY`, `GOOGLE_API_KEY`, `GROQ_API_KEY`, `LANGSMITH_API_KEY`) go in
+repository secrets for the eval job (day 22); the deployed apps read theirs from Key Vault.
+
+### 3.2 The smoke-test account and `SMOKE_TOKEN`
+
+A service account whose token can only `ask`; it belongs to no workspace, so it only sees the
+public corpus. The token is signed with the deployment's `jwt-secret`, so it must be issued
+against the cloud repository with that secret (Git Bash, your `az login`):
+
 ```bash
-# deploy: publish a new tag, then
+source infra/config.env
+export DB_BACKEND=cosmos COSMOS_DATABASE=taxlens
+export COSMOS_ENDPOINT=$(az cosmosdb show -n cosmos-taxlens-$SUFFIX -g rg-taxlens --query documentEndpoint -o tsv)
+export JWT_SECRET=$(az keyvault secret show --vault-name kv-taxlens-$SUFFIX -n jwt-secret --query value -o tsv)
+
+# a random password nobody needs: the account only ever uses the token
+python -c "import secrets; print(secrets.token_urlsafe(32))" \
+  | uv run python -m scripts.create_user --email smoke@taxlens.invalid --service --password-stdin
+uv run python -m scripts.issue_token --email smoke@taxlens.invalid --scope ask --days 180 \
+  | gh secret set SMOKE_TOKEN --env production
+unset JWT_SECRET
+```
+
+The token never appears on screen. Every request re-checks the account, so deactivating it
+revokes the token at once. Rotate it (same two last commands) before the 180 days run out, and
+after `jwt-secret` changes. Each smoke `/ask` writes one audit row under `public`.
+
+### 3.3 Rolling back
+
+Tags are never reused, so a rollback always gets exactly the old bits. Find the previous good
+tag, then point both at it:
+
+```bash
+az containerapp revision list -n ca-taxlens-api -g rg-taxlens \
+  --query "[].{name:name, image:properties.template.containers[0].image, active:properties.active}" -o table
+IMAGE=ghcr.io/sam15b/taxlens:sha-<previous sha>
+az containerapp update     -n ca-taxlens-api      -g rg-taxlens --image "$IMAGE"
+az containerapp job update -n caj-taxlens-indexer -g rg-taxlens --image "$IMAGE"
+```
+
+Then revert the bad commit on `main` with a PR: the next merge deploys `main` again, so a manual
+rollback lasts only until then. Re-running a workflow deploys the image that run pushed (a tag
+already in GHCR is not rebuilt).
+
+### 3.4 Deploying by hand
+
+Still possible, e.g. before CI is set up: publish a `manual-N` tag and let the script set it.
+
+```bash
 .\scripts\publish_image.ps1 -Tag manual-2               # PowerShell
 sed -i 's/^IMAGE=.*/IMAGE=ghcr.io\/sam15b\/taxlens:manual-2/' infra/config.env
 infra/deploy.sh api indexer                              # updates the image of both, nothing else
-
-# roll back: the same, with the previous tag
-az containerapp revision list -n ca-taxlens-api -g rg-taxlens -o table   # which image ran before
-sed -i 's/^IMAGE=.*/IMAGE=ghcr.io\/sam15b\/taxlens:manual-1/' infra/config.env
-infra/deploy.sh api indexer
 ```
 
-Tags are never reused, so a rollback always gets exactly the old bits. Changing anything else on
-an existing app (env vars, scale) is not done by the script: use `az containerapp update`
-(`--set-env-vars`, `--min-replicas`, ...), then record it in `infra/deploy.sh` so a fresh
-deployment gets it too.
+Changing anything else on an existing app (env vars, scale) is not done by the script or CI: use
+`az containerapp update` (`--set-env-vars`, `--min-replicas`, ...), then record it in
+`infra/deploy.sh` so a fresh deployment gets it too.
 
 ## 4. Stopping costs
 
@@ -167,5 +228,7 @@ Filled in from the first real run (issue #29).
 | What | Value |
 |------|-------|
 | `check-api` cold start (first `/health` after scale-to-zero) | _not measured yet_ |
+| CI `deploy` job (both `az ... update` calls to an active revision) | _not measured yet_ |
+| CI `smoke` job: first `/ready` (cold start + model load) | _not measured yet_ |
 | Indexer execution for one Act PDF (start to `Succeeded`) | _not measured yet_ |
 | Image size on GHCR | _not measured yet_ (CI's docker-image job prints the local size) |
