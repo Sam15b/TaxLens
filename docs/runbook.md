@@ -1,7 +1,7 @@
 # Runbook: deploying TaxLens to Azure
 
 How to take TaxLens from an empty subscription to a running API and indexer, then how to watch
-it, roll it back and stop paying for it. `infra/deploy.sh` does the provisioning (docs/08 § 8.2);
+it, roll it back, keep the CI eval gate tidy and stop paying for it. `infra/deploy.sh` does the provisioning (docs/08 § 8.2);
 this page gives the order and the commands around it. Everything here stays on free tiers:
 Container Apps consumption (monthly free grant, scaled to zero), Cosmos DB free tier, Pinecone
 Starter, GHCR, Log Analytics' free ingestion. Key Vault and Storage cost pennies.
@@ -137,10 +137,9 @@ Run once, after the first deployment (§ 1) works. Steps a and b are in docs/08 
 | d | Secrets on the `production` environment: `AZURE_CLIENT_ID` (the app id), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `SMOKE_TOKEN` (§ 3.2). None of them opens Azure on its own: OIDC needs this repository's run | `gh secret list --env production` |
 | e | GHCR lets this repository's workflows push: Packages > taxlens > Package settings > *Manage Actions access* > add `Sam15b/TaxLens` with role **Write** (the package was first pushed by hand, so it isn't linked yet). Keep visibility **Public** | The next `build` on `main` pushes; a private package fails its *pulled anonymously* step |
 | f | Optional repository variables `AZURE_RESOURCE_GROUP`, `API_APP`, `INDEXER_JOB` if you changed the names in `infra/config.env` (defaults: `rg-taxlens`, `ca-taxlens-api`, `caj-taxlens-indexer`) | — |
-| g | Branch protection on `main`: require a PR and the `lint-test` and `gitleaks` checks (`eval` once day 22 adds it) | A direct push to `main` is refused |
-
-The API keys (`PINECONE_API_KEY`, `GOOGLE_API_KEY`, `GROQ_API_KEY`, `LANGSMITH_API_KEY`) go in
-repository secrets for the eval job (day 22); the deployed apps read theirs from Key Vault.
+| g | Repository secrets (Settings > Secrets and variables > Actions > *Repository*): `PINECONE_API_KEY`, `GOOGLE_API_KEY`, `GROQ_API_KEY` for the `eval` job and the baseline workflow, `LANGSMITH_API_KEY` for the nightly run. The deployed apps read theirs from Key Vault, not from these | `gh secret list` shows four; the next PR's `eval` job gets past *The eval secrets are set* |
+| h | Settings > Actions > General > *Allow GitHub Actions to create and approve pull requests* (the baseline workflow opens a PR) | § 5.2 opens its PR |
+| i | Branch protection on `main`: require a PR and the `lint-test`, `gitleaks` and `eval` checks. Add `eval` only after g, once it has passed on a PR: before that it fails everywhere and would block every merge | A direct push to `main` is refused; a PR with a red `eval` can't be merged |
 
 ### 3.2 The smoke-test account and `SMOKE_TOKEN`
 
@@ -221,12 +220,51 @@ az group delete -n rg-taxlens --yes --no-wait
   you want it gone too.
 - Set a budget alert on the resource group (docs/08 § 8.1) the first time you deploy.
 
+## 5. The eval gate
+
+Every PR from this repository runs the CI subset (41 questions) against the `taxlens-ci` index
+and comments the metrics table (docs/08 § 8.4). The job's namespaces (`ci-<run>-<attempt>-`) are
+deleted at its end, even when it fails or is cancelled.
+
+### 5.1 Leftover namespaces
+
+A runner that dies mid-job never reaches the cleanup step. The Starter plan allows 100
+namespaces per index, so look now and then (needs `PINECONE_API_KEY` in `.env`):
+
+```bash
+uv run python -m scripts.cleanup_pinecone --index taxlens-ci --prefix ci- --dry-run
+uv run python -m scripts.cleanup_pinecone --index taxlens-ci --prefix ci-<run_id>-   # one dead run
+uv run python -m scripts.cleanup_pinecone --index taxlens-dev --prefix test- --dry-run
+```
+
+Don't delete `ci-`, `nightly-` or `baseline-` as a whole while a run is in progress
+(Actions tab): it would empty that run's index under it. The script refuses prefixes that could
+match the real `public` or `ws-...` namespaces.
+
+### 5.2 Updating the baseline
+
+When `main` gets better (or a change makes a metric worse on purpose), run *Actions →
+update-baseline → Run workflow* on `main`. It opens `chore(eval): update baseline` with the new
+numbers next to the old ones. Review the table, then merge it like any PR. Without a
+`BASELINE_PR_TOKEN` secret, CI doesn't start on that PR: close and reopen it.
+
+### 5.3 When the gate fails
+
+- **A metric under its floor or down from the baseline**: the PR comment names it. The
+  `eval-results` artifact has every question's answer, top hits and scores.
+- **`N/41 questions errored`**: usually a free-tier limit (429s after the retries). Re-run the
+  job the next day, or shrink `ci:` in `eval/subsets.yaml` (docs/08 § 8.4, free-tier cost).
+- **Before scoring** (download, seed, a missing secret): the comment says "did not finish" or
+  names the secret; the job log has the step.
+
 ## Measured
 
 Filled in from the first real run (issue #29).
 
 | What | Value |
 |------|-------|
+| CI `eval` job: seed (1,600 chunks) + 41 questions, end to end | _not measured yet_ |
+| Pinecone write units used by one `eval` run (Pinecone console, usage) | _not measured yet_ (estimate 7–8 k, docs/08 § 8.4) |
 | `check-api` cold start (first `/health` after scale-to-zero) | _not measured yet_ |
 | CI `deploy` job (both `az ... update` calls to an active revision) | _not measured yet_ |
 | CI `smoke` job: first `/ready` (cold start + model load) | _not measured yet_ |

@@ -260,22 +260,39 @@ GitHub repository settings (step by step, with checks: [runbook](runbook.md) § 
   before deploys. Its secrets: `AZURE_CLIENT_ID` (= `$APP_ID`), `AZURE_TENANT_ID`,
   `AZURE_SUBSCRIPTION_ID`, and `SMOKE_TOKEN`, an `ask`-only token of a smoke-test service account
   (`scripts/issue_token.py`, runbook § 3.2)
-- **Repository secrets** for the eval job: `GOOGLE_API_KEY`, `GROQ_API_KEY`, `PINECONE_API_KEY`,
-  `LANGSMITH_API_KEY`
+- **Repository secrets** for the eval workflows: `GOOGLE_API_KEY`, `GROQ_API_KEY`,
+  `PINECONE_API_KEY` (all three: `ci.yml`'s `eval` job and `update-baseline.yml`), plus
+  `LANGSMITH_API_KEY` (`nightly-eval.yml`). Optional: `BASELINE_PR_TOKEN` (§ 8.6)
 - **GHCR:** the `taxlens` package gives this repository *Write* under *Manage Actions access*,
   and stays public
-- **Branch protection** on `main`: require PRs and the `lint-test`, `gitleaks` and (day 22)
-  `eval` checks
+- **Branch protection** on `main`: require PRs and the `lint-test`, `gitleaks` and `eval`
+  checks. Make `eval` required only once its secrets are set and it has passed once: until
+  then it fails on every PR
 
 ## 8.4 Pipeline: `.github/workflows/ci.yml`
 
 The listing below is the target. The workflow in the repo runs `lint-test`, `gitleaks`, `cosmos`
-(the repository contract tests on the emulator) and `docker-image` on every PR, then
-`build → deploy → smoke`; the `eval` job arrives on day 22. Where it differs from the outline:
+(the repository contract tests on the emulator), `eval` and `docker-image` on every PR, then
+`build → deploy → smoke`. Where it differs from the outline:
 
-- `build` needs `lint-test`, `gitleaks` and `docker-image` (which tests the image and fills the
-  GHA layer cache that `build` reuses). On `main` it skips the push when `sha-<sha>` is already in
-  GHCR (a re-run deploys the same bits), and fails if the package can't be pulled anonymously.
+- `eval` needs `lint-test` (one job: lint and tests together). Its namespace prefix is
+  `ci-<run_id>-<run_attempt>-`, so a re-run never meets the first attempt's vectors. It checks the
+  three secrets first and fails with their names if one is missing; it makes sure the
+  `taxlens-ci` index exists (`scripts/init_pinecone.py`, a no-op once it does); it caches the
+  FastEmbed models as well as the corpus (keyed on `data/sources.yaml` and `eval/subsets.yaml`),
+  so a cache hit downloads nothing. `scripts/cleanup_pinecone.py` refuses an empty prefix and any
+  prefix that could match `public` or `ws-` namespaces, so a broken variable can't empty a real
+  index.
+- The PR comment is found by a `<!-- taxlens-eval -->` marker and the `github-actions[bot]`
+  author, then edited with the REST API (`gh api`), not with `gh pr comment --edit-last`, which
+  edits the token user's last comment whichever workflow wrote it. A run that stops before the
+  gate still comments ("did not finish" / the missing secrets). The artifact is `eval-results`
+  (`results.json` + `summary.md`).
+- `build` needs `lint-test`, `gitleaks`, `docker-image` and `eval` (`if: !cancelled() &&
+  !failure()`, so a fork PR, where `eval` is skipped, still builds). A failed gate therefore never
+  reaches `deploy`. `docker-image` tests the image and fills the GHA layer cache that `build`
+  reuses. On `main` `build` skips the push when `sha-<sha>` is already in GHCR (a re-run deploys
+  the same bits), and fails if the package can't be pulled anonymously.
 - `deploy` names come from repository variables (`AZURE_RESOURCE_GROUP`, `API_APP`, `INDEXER_JOB`)
   with the defaults above. After the two updates it waits until the latest revision is the latest
   *ready* one and active, and checks that it and the job run exactly the SHA image. Deploys queue
@@ -446,14 +463,56 @@ Points to explain in an interview:
 4. **No Azure credentials in GitHub**: OIDC tokens are issued per run and scoped to the
    `production` environment.
 
+### Free-tier cost of one eval run
+
+Measured from the code; the live numbers go in the runbook's *Measured* table after the first run.
+
+| Resource | One CI-subset run (`eval` job) | Free allowance |
+|---|---|---|
+| Pinecone writes | 1,600 chunks seeded (ita-2025 1,149, CGST Act 273, 9 notifications 178), about 4–5 KB each (384 floats + SPLADE + ~1.5 KB of text and metadata) ≈ 7–8 k write units (an estimate), in about 25 upsert requests (up to 100 records each, one batch set per document) | Starter: 2 M WU / month ≈ 250 runs |
+| Pinecone reads | 41 questions × 1–2 queries (2 when the question names a section) on a ~10 MB namespace, plus `describe_index_stats` polls: well under 1 k read units | Starter: 1 M RU / month |
+| Pinecone namespaces | 1 per run (`ci-<run>-<attempt>-public`), deleted at the end | Starter: 100 per index |
+| Gemini (`LLM_MODEL`) | about 80 calls: the router and the answer (or calc extraction) for each of 41 questions; out-of-scope questions may stop after the router | per-project daily limit: check AI Studio, it has changed several times |
+| Groq (`JUDGE_MODEL`) | 41 judge calls, plus any Gemini fallbacks | free plan daily request and token limits: check the Groq console |
+| LangSmith | none (the PR run is local) | Developer plan |
+
+So one PR push costs about **120 LLM calls**, and the `push` to `main` after the merge runs the
+gate once more. If a free tier's daily limit is hit, the run's errors rise past
+`max_error_rate` and the gate fails: shrink `ci:` in `eval/subsets.yaml` to about 25 questions
+(keep every category), and push less often while a PR is in review (each push re-runs the job).
+
 ## 8.5 Nightly eval (`.github/workflows/nightly-eval.yml`)
 
-Same steps as the `eval` job, plus the repository contract tests against the Cosmos DB emulator
-(run as a service container, `pytest -m cosmos`), on `schedule: - cron: "30 20 * * *"` (02:00 IST) with
-`--subset all --langsmith --experiment nightly-${{ github.run_number }}`. It never blocks anything,
-but it builds the trend line for your README.
+On `schedule: - cron: "30 20 * * *"` (02:00 IST) and `workflow_dispatch`, two jobs:
 
-## 8.6 Updating the baseline
+- `eval`: the corpus is every source in `data/sources.yaml` that downloads without a manual step,
+  seeded into `nightly-<run_id>-<attempt>-` namespaces of `taxlens-ci`; then
+  `scripts/upload_golden_to_langsmith.py` (skipped when the dataset holds this golden version),
+  and `run_eval --subset all --langsmith --experiment nightly-${{ github.run_number }}`. The
+  threshold table goes to the job summary but doesn't fail the job: the nightly run never blocks
+  anything, it builds the trend line for the README. The hand-saved sources (the Income-tax Act,
+  1961 and the CBDT circulars) aren't in CI, so their questions score low there: compare nightly
+  runs with each other, not with the gate.
+- `cosmos`: the repository contract tests against the Cosmos DB emulator (`pytest -m cosmos`),
+  since `vnext-latest` moves without a PR.
 
-A `workflow_dispatch` workflow runs the CI subset on `main`, writes `eval/baseline.json`, and opens
-a PR titled `chore(eval): update baseline`. The baseline therefore only changes through a reviewed PR.
+Free tier: the full set is about 2.5× a CI run (~300 LLM calls) and one LangSmith trace per
+question (~3,000 a month). To spare a daily limit, run the CI subset instead: the dispatch input
+`subset`, or the repository variable `NIGHTLY_EVAL_SUBSET=ci` for the scheduled runs.
+
+## 8.6 Updating the baseline (`.github/workflows/update-baseline.yml`)
+
+Run by hand on `main` (Actions → update-baseline → Run workflow). It runs the CI subset as the gate
+does (`baseline-<run_id>-` namespaces), compares it with the current baseline for the PR body
+(report only), writes `eval/baseline.json` with the run's `meta` and `summary` (not the
+per-question answers), and opens a PR titled `chore(eval): update baseline` from
+`chore/eval-baseline-<run_id>`. The baseline therefore only changes through a reviewed PR.
+
+Two settings it depends on:
+
+- *Settings → Actions → General → Allow GitHub Actions to create and approve pull requests*, or
+  `gh pr create` is refused.
+- A PR opened with `GITHUB_TOKEN` starts no workflows, so its `eval` check would never report.
+  Either store a fine-grained token (this repository; *Contents* and *Pull requests*: read and
+  write) as the secret `BASELINE_PR_TOKEN`, which the workflow then uses to open the PR, or
+  close and reopen the PR by hand to start CI.

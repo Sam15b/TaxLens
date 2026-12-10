@@ -173,7 +173,8 @@ TaxLens/
 ├── .github/
 │   ├── workflows/
 │   │   ├── ci.yml              # lint -> test -> eval -> build -> deploy
-│   │   └── nightly-eval.yml    # full 100-question eval + LangSmith experiment
+│   │   ├── nightly-eval.yml    # full 100-question eval + LangSmith experiment
+│   │   └── update-baseline.yml # by hand: new eval/baseline.json through a PR
 │   ├── ISSUE_TEMPLATE/
 │   │   ├── feature.yml
 │   │   └── bug.yml
