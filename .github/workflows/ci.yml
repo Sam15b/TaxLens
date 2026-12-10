@@ -146,6 +146,8 @@ jobs:
         if: always()
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # On a PR, GITHUB_SHA is the temporary merge commit: show the branch's head instead.
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           if [[ ! -f eval/summary.md ]]; then
             printf '## Eval gate: ❌ did not finish\n\nThe run stopped before scoring.\n' > eval/summary.md
@@ -155,7 +157,7 @@ jobs:
             echo "<!-- taxlens-eval -->"
             cat eval/summary.md
             echo
-            echo "<sub>commit ${GITHUB_SHA::7} · [run log and results.json]($RUN_URL)</sub>"
+            echo "<sub>commit ${HEAD_SHA::7} · [run log and results.json]($RUN_URL)</sub>"
           } > eval/comment.md
       # One comment per PR, edited on every push: the bot's last comment carrying the marker.
       - name: Comment on the PR
