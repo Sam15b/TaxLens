@@ -1,0 +1,141 @@
+# Nightly: the whole golden set as a LangSmith experiment (nightly-<run number>), plus the
+# repository contract tests on the Cosmos DB emulator. It never blocks a merge or a deploy: it
+# builds the quality trend line (docs/08-deployment-cicd.md § 8.5).
+#
+# The corpus is every source in data/sources.yaml that downloads without a manual step. The
+# hand-saved ones (the Income-tax Act, 1961 and the CBDT circulars) are not in CI, so questions
+# that need them score low here: compare nightly runs with each other, not with the CI gate.
+name: nightly-eval
+
+on:
+  schedule:
+    - cron: "30 20 * * *"            # 20:30 UTC = 02:00 IST
+  workflow_dispatch:
+    inputs:
+      subset:
+        description: "Golden subset: all (about 100 questions) or ci (41, lighter on free tiers)"
+        type: choice
+        options: [all, ci]
+        default: all
+
+concurrency:
+  group: nightly-eval
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      APP_ENV: ci
+      DB_BACKEND: sqlite
+      SQLITE_PATH: var/ci.db
+      PHOENIX_COLLECTOR_ENDPOINT: ""
+      # A scheduled run has no inputs: the repository variable NIGHTLY_EVAL_SUBSET, else all.
+      SUBSET: ${{ inputs.subset || vars.NIGHTLY_EVAL_SUBSET || 'all' }}
+      EXPERIMENT: nightly-${{ github.run_number }}
+      VECTOR_BACKEND: pinecone
+      PINECONE_INDEX: taxlens-ci
+      PINECONE_NAMESPACE_PREFIX: nightly-${{ github.run_id }}-${{ github.run_attempt }}-
+      PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The eval secrets are set
+        run: |
+          missing=()
+          for name in PINECONE_API_KEY GOOGLE_API_KEY GROQ_API_KEY LANGSMITH_API_KEY; do
+            [[ -n ${!name} ]] || missing+=("$name")
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::repository secrets not set: ${missing[*]} (docs/08-deployment-cicd.md § 8.4)"
+            exit 1
+          fi
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - uses: actions/cache@v4
+        with:
+          path: .models
+          key: fastembed-${{ hashFiles('taxlens/config.py') }}
+      - uses: actions/cache@v4
+        with:
+          path: data/eval_corpus
+          key: eval-corpus-${{ env.SUBSET }}-${{ hashFiles('data/sources.yaml', 'eval/subsets.yaml') }}
+      - name: Download the corpus (the manual entries are listed and skipped)
+        run: |
+          if [[ $SUBSET == ci ]]; then
+            uv run python -m scripts.download_sources --subset ci --dest data/eval_corpus
+          else
+            uv run python -m scripts.download_sources --dest data/eval_corpus
+          fi
+      - name: The taxlens-ci index exists
+        run: uv run python -m scripts.init_pinecone --index "$PINECONE_INDEX"
+      - run: uv run alembic upgrade head
+      - name: Seed this run's namespace and wait until it is searchable
+        run: uv run python -m scripts.seed_index data/eval_corpus --wait
+      - name: The LangSmith dataset exists (skipped when it already holds this golden version)
+        run: uv run python -m scripts.upload_golden_to_langsmith --subset "$SUBSET"
+      - name: Run the experiment
+        run: |
+          uv run python -m eval.run_eval --subset "$SUBSET" --langsmith \
+            --experiment "$EXPERIMENT" --out eval/results.json
+      # The table against the floors and the CI baseline, for the trend: it doesn't fail the job.
+      - name: Thresholds (report only)
+        continue-on-error: true
+        run: uv run python -m eval.check_thresholds eval/results.json
+      - name: Publish the summary
+        if: always()
+        run: |
+          echo "### Nightly eval: subset $SUBSET, experiment $EXPERIMENT" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -f eval/summary.md ]]; then
+            cat eval/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The run stopped before scoring: see the log." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-eval-results
+          path: |
+            eval/results.json
+            eval/summary.md
+          if-no-files-found: warn
+          overwrite: true
+      - name: Delete this run's Pinecone namespaces
+        if: always() && env.PINECONE_API_KEY != ''
+        run: uv run python -m scripts.cleanup_pinecone --prefix "$PINECONE_NAMESPACE_PREFIX"
+
+  # The repository contract tests on the Cosmos DB Linux emulator, as in ci.yml's cosmos job: the
+  # emulator image moves (vnext-latest), so a nightly run catches a break before a PR does.
+  cosmos:
+    runs-on: ubuntu-latest
+    services:
+      cosmos:
+        image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-latest
+        ports: ["8081:8081", "8082:8080"]
+    env:
+      APP_ENV: ci
+      PHOENIX_COLLECTOR_ENDPOINT: ""
+      COSMOS_ENDPOINT: http://localhost:8081/
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: Wait for the emulator
+        run: |
+          for _ in $(seq 1 60); do
+            if curl -fsS http://localhost:8082/ready; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - run: uv run python -m scripts.init_cosmos
+      - run: uv run pytest -m cosmos -v

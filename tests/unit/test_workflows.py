@@ -13,7 +13,7 @@ import yaml
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 
 
-def workflow(name: str) -> dict[str, Any]:
+def workflow(name: str) -> dict[Any, Any]:
     return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))  # type: ignore[no-any-return]
 
 
@@ -83,3 +83,30 @@ def test_the_pr_comment_is_edited_not_repeated(ci: dict[str, Any]) -> None:
     assert marker in step_running(job, "GITHUB_STEP_SUMMARY")["run"]
     comment = step_running(job, "issues/comments/")["run"]
     assert marker in comment and "github-actions[bot]" in comment and "PATCH" in comment
+
+
+@pytest.fixture(scope="module")
+def nightly() -> dict[Any, Any]:
+    return workflow("nightly-eval.yml")
+
+
+def test_nightly_runs_at_two_am_ist_and_by_hand(nightly: dict[Any, Any]) -> None:
+    triggers = nightly[True]  # YAML 1.1 reads the key `on` as true
+    assert triggers["schedule"] == [{"cron": "30 20 * * *"}]
+    assert triggers["workflow_dispatch"]["inputs"]["subset"]["default"] == "all"
+
+
+def test_nightly_is_a_langsmith_experiment_in_its_own_namespace(nightly: dict[str, Any]) -> None:
+    job = nightly["jobs"]["eval"]
+    assert job["env"]["PINECONE_NAMESPACE_PREFIX"].startswith("nightly-")
+    assert job["env"]["EXPERIMENT"] == "nightly-${{ github.run_number }}"
+    run = step_running(job, "eval.run_eval")["run"]
+    assert "--langsmith" in run and '--experiment "$EXPERIMENT"' in run
+    assert step_running(job, "scripts.cleanup_pinecone")["if"].startswith("always()")
+    assert step_running(job, "eval.check_thresholds")["continue-on-error"] is True
+
+
+def test_nightly_runs_the_cosmos_contract_tests(nightly: dict[str, Any]) -> None:
+    job = nightly["jobs"]["cosmos"]
+    assert "azure-cosmos-emulator" in job["services"]["cosmos"]["image"]
+    step_running(job, "pytest -m cosmos")
