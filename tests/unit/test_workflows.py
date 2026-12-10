@@ -110,3 +110,30 @@ def test_nightly_runs_the_cosmos_contract_tests(nightly: dict[str, Any]) -> None
     job = nightly["jobs"]["cosmos"]
     assert "azure-cosmos-emulator" in job["services"]["cosmos"]["image"]
     step_running(job, "pytest -m cosmos")
+
+
+def test_baseline_updates_only_by_hand_on_main_through_a_pr() -> None:
+    wf = workflow("update-baseline.yml")
+    assert set(wf[True]) == {"workflow_dispatch"}
+    job = wf["jobs"]["baseline"]
+    assert job["if"] == "github.ref == 'refs/heads/main'"
+    assert "--subset ci" in step_running(job, "eval.run_eval")["run"]
+    assert "eval/baseline.json" in step_running(job, "jq '{meta, summary}'")["run"]
+    pr = step_running(job, "gh pr create")["run"]
+    assert '--title "chore(eval): update baseline"' in pr and "--base main" in pr
+    assert step_running(job, "scripts.cleanup_pinecone")["if"].startswith("always()")
+    assert job["env"]["PINECONE_NAMESPACE_PREFIX"].startswith("baseline-")
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "nightly-eval.yml", "update-baseline.yml"])
+def test_every_namespace_prefix_is_one_cleanup_accepts(name: str) -> None:
+    from scripts.cleanup_pinecone import check_prefix
+
+    for job in workflow(name)["jobs"].values():
+        prefix = job.get("env", {}).get("PINECONE_NAMESPACE_PREFIX")
+        if prefix:  # as rendered at run time, e.g. ci-123-1-
+            rendered = prefix.replace("${{ github.run_id }}", "123").replace(
+                "${{ github.run_attempt }}", "1"
+            )
+            assert "${{" not in rendered
+            assert check_prefix(rendered) == rendered
