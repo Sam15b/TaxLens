@@ -64,3 +64,22 @@ def test_the_image_is_only_built_after_the_eval_gate(ci: dict[str, Any]) -> None
     build = ci["jobs"]["build"]
     assert "eval" in build["needs"]
     assert "!failure()" in build["if"]  # a failed gate skips build, so deploy never runs
+
+
+def test_eval_publishes_its_summary_even_when_the_gate_fails(ci: dict[str, Any]) -> None:
+    job = ci["jobs"]["eval"]
+    summary = step_running(job, "GITHUB_STEP_SUMMARY")
+    comment = step_running(job, "issues/comments/")
+    upload = next(s for s in steps(job) if s.get("uses", "").startswith("actions/upload-artifact"))
+    for step in (summary, comment, upload):
+        assert step["if"].startswith("always()")
+    assert "eval/results.json" in upload["with"]["path"]
+    assert job["permissions"]["pull-requests"] == "write"
+
+
+def test_the_pr_comment_is_edited_not_repeated(ci: dict[str, Any]) -> None:
+    job = ci["jobs"]["eval"]
+    marker = "<!-- taxlens-eval -->"
+    assert marker in step_running(job, "GITHUB_STEP_SUMMARY")["run"]
+    comment = step_running(job, "issues/comments/")["run"]
+    assert marker in comment and "github-actions[bot]" in comment and "PATCH" in comment

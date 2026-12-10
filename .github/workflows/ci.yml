@@ -92,6 +92,7 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+      pull-requests: write             # the metrics comment
     env:
       APP_ENV: ci
       DB_BACKEND: sqlite
@@ -104,6 +105,7 @@ jobs:
       GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
     steps:
+      - uses: actions/checkout@v4
       - name: The eval secrets are set
         run: |
           missing=()
@@ -111,10 +113,11 @@ jobs:
             [[ -n ${!name} ]] || missing+=("$name")
           done
           if (( ${#missing[@]} )); then
-            echo "::error::repository secrets not set: ${missing[*]} (docs/08-deployment-cicd.md § 8.4)"
+            msg="repository secrets not set: ${missing[*]} (docs/08-deployment-cicd.md § 8.4)"
+            echo "::error::$msg"
+            printf '## Eval gate: ❌ not run\n\n%s\n' "$msg" > eval/summary.md
             exit 1
           fi
-      - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
@@ -138,6 +141,48 @@ jobs:
         run: uv run python -m eval.run_eval --subset ci --out eval/results.json
       - name: Gate
         run: uv run python -m eval.check_thresholds eval/results.json
+      # check_thresholds writes eval/summary.md; a run that stopped before the gate gets a stub.
+      - name: Publish the summary
+        if: always()
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [[ ! -f eval/summary.md ]]; then
+            printf '## Eval gate: ❌ did not finish\n\nThe run stopped before scoring.\n' > eval/summary.md
+          fi
+          cat eval/summary.md >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "<!-- taxlens-eval -->"
+            cat eval/summary.md
+            echo
+            echo "<sub>commit ${GITHUB_SHA::7} · [run log and results.json]($RUN_URL)</sub>"
+          } > eval/comment.md
+      # One comment per PR, edited on every push: the bot's last comment carrying the marker.
+      - name: Comment on the PR
+        if: always() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --jq \
+            '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- taxlens-eval -->"))) | .id' \
+            | tail -n 1)
+          if [[ -n $id ]]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@eval/comment.md >/dev/null
+            echo "updated comment $id"
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@eval/comment.md >/dev/null
+            echo "posted a new comment"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-results
+          path: |
+            eval/results.json
+            eval/summary.md
+          if-no-files-found: warn
+          overwrite: true                # a re-run attempt replaces the earlier upload
       - name: Delete this run's Pinecone namespaces
         if: always() && env.PINECONE_API_KEY != ''
         run: uv run python -m scripts.cleanup_pinecone --prefix "$PINECONE_NAMESPACE_PREFIX"
