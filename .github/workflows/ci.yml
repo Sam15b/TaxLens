@@ -1,6 +1,6 @@
-# Lint + tests, secret scanning, the Cosmos contract tests and the image on every PR. On main the
-# image is pushed to GHCR, deployed to Azure Container Apps and smoke-tested. The eval gate
-# arrives on day 22. The pipeline is described in docs/08-deployment-cicd.md § 8.4.
+# Lint + tests, secret scanning, the Cosmos contract tests, the eval gate and the image on every
+# PR. On main the image is pushed to GHCR, deployed to Azure Container Apps and smoke-tested once
+# the eval gate has passed. The pipeline is described in docs/08-deployment-cicd.md § 8.4.
 name: ci
 
 on:
@@ -80,6 +80,68 @@ jobs:
       - run: uv run python -m scripts.init_cosmos
       - run: uv run pytest -m cosmos -v
 
+  # The quality gate (docs/06-evaluation.md § 6.5): the CI subset of the golden set (eval/subsets.yaml)
+  # through the full answer graph against the taxlens-ci index, scored against eval/thresholds.toml
+  # and eval/baseline.json. The corpus goes into namespaces only this run uses
+  # (ci-<run id>-<attempt>-), which are deleted at the end whatever happened. Fork PRs get no
+  # secrets, so they skip the job instead of failing it. Free tier: docs/08 § 8.4.
+  eval:
+    needs: lint-test
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      APP_ENV: ci
+      DB_BACKEND: sqlite
+      SQLITE_PATH: var/ci.db
+      PHOENIX_COLLECTOR_ENDPOINT: ""
+      VECTOR_BACKEND: pinecone
+      PINECONE_INDEX: taxlens-ci
+      PINECONE_NAMESPACE_PREFIX: ci-${{ github.run_id }}-${{ github.run_attempt }}-
+      PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+    steps:
+      - name: The eval secrets are set
+        run: |
+          missing=()
+          for name in PINECONE_API_KEY GOOGLE_API_KEY GROQ_API_KEY; do
+            [[ -n ${!name} ]] || missing+=("$name")
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::repository secrets not set: ${missing[*]} (docs/08-deployment-cicd.md § 8.4)"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - uses: actions/cache@v4         # FastEmbed ONNX models (seeding and queries embed locally)
+        with:
+          path: .models
+          key: fastembed-${{ hashFiles('taxlens/config.py') }}
+      - uses: actions/cache@v4         # the CI corpus: downloaded once per sources/subset change
+        with:
+          path: data/eval_corpus
+          key: eval-corpus-${{ hashFiles('data/sources.yaml', 'eval/subsets.yaml') }}
+      - name: Download the CI corpus (sha256-checked against data/sources.yaml)
+        run: uv run python -m scripts.download_sources --subset ci --dest data/eval_corpus
+      - name: The taxlens-ci index exists
+        run: uv run python -m scripts.init_pinecone --index "$PINECONE_INDEX"
+      - run: uv run alembic upgrade head
+      - name: Seed this run's namespace and wait until it is searchable
+        run: uv run python -m scripts.seed_index data/eval_corpus --wait
+      - name: Run the CI subset
+        run: uv run python -m eval.run_eval --subset ci --out eval/results.json
+      - name: Gate
+        run: uv run python -m eval.check_thresholds eval/results.json
+      - name: Delete this run's Pinecone namespaces
+        if: always() && env.PINECONE_API_KEY != ''
+        run: uv run python -m scripts.cleanup_pinecone --prefix "$PINECONE_NAMESPACE_PREFIX"
+
   # The image the compose stack and Azure run: builds with baked models, migrates and serves /health.
   # It fills the GitHub Actions layer cache that the `build` job pushes from.
   docker-image:
@@ -118,9 +180,11 @@ jobs:
         run: docker run --rm --network none taxlens:ci taxlens-indexer --help | grep -- '--once'
 
   # The image Azure runs, tagged sha-<full commit sha> (plus latest on main). Pull requests build it
-  # without pushing; main pushes it, once the tests and the image checks above have passed.
+  # without pushing; main pushes it, once the tests, the eval gate and the image checks above have
+  # passed. A fork PR skips the eval job; the build still runs there, as no needed job failed.
   build:
-    needs: [lint-test, gitleaks, docker-image]
+    needs: [lint-test, gitleaks, docker-image, eval]
+    if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
