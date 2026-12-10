@@ -44,7 +44,11 @@ names, phone numbers) **before** any text reaches an LLM.
 > [runbook](docs/runbook.md) covers the first deployment, logs, rollback and clean-up. Day 21: CI
 > builds every PR, and every merge to `main` pushes a `sha-<commit>` image, deploys it over OIDC
 > (no Azure secrets in GitHub) and smoke-tests the new revision; `/ready` checks every dependency
-> and gitleaks scans each change. Next: day 22, the eval gate as a required check
+> and gitleaks scans each change. Day 22: every PR runs the 41-question CI subset against its own
+> throwaway Pinecone namespaces and gets one comment with the metrics table, edited on each push;
+> a failed gate stops the image build and so the deploy. A nightly run scores the whole golden set
+> as a LangSmith experiment, and the baseline only changes through a PR a workflow opens. The
+> first live runs wait for the API keys. Next: day 23, proving the gate on a deliberately worse PR
 > ([progress](docs/04-build-guide.md#week-4--azure--cicd-with-the-eval-gate)).
 
 ## Why it's interesting

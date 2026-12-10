@@ -230,7 +230,7 @@ Flakiness controls:
 
 - temperature 0 everywhere, with model versions pinned in `.env.ci`
 - local dense + sparse embeddings (deterministic), and the CI corpus is fixed by `data/sources.yaml` checksums
-- each CI run writes to its own Pinecone namespace (`ci-<run_id>`) in the `taxlens-ci` index, waits
+- each CI run writes to its own Pinecone namespace (`ci-<run_id>-<attempt>-`) in the `taxlens-ci` index, waits
   until `describe_index_stats()` shows all vectors, and deletes the namespace at the end
   (`if: always()`), so parallel PRs never see each other's data
 - deterministic metrics carry most of the gate; the judge gets a 0.05 regression tolerance

@@ -1,0 +1,105 @@
+# By hand only (Actions → update-baseline → Run workflow, on main): run the CI subset the way the
+# eval gate does and open a PR "chore(eval): update baseline" with the new eval/baseline.json. The
+# baseline therefore only changes through a reviewed PR (docs/08-deployment-cicd.md § 8.6).
+#
+# A PR opened with the workflow's GITHUB_TOKEN starts no workflows, so its required checks never
+# report. Store a fine-grained token (this repository; contents + pull requests: read and write)
+# as the secret BASELINE_PR_TOKEN to have CI run on it; without one, close and reopen the PR.
+name: update-baseline
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: update-baseline
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write                # push the branch
+      pull-requests: write           # open the PR
+    env:
+      APP_ENV: ci
+      DB_BACKEND: sqlite
+      SQLITE_PATH: var/ci.db
+      PHOENIX_COLLECTOR_ENDPOINT: ""
+      VECTOR_BACKEND: pinecone
+      PINECONE_INDEX: taxlens-ci
+      PINECONE_NAMESPACE_PREFIX: baseline-${{ github.run_id }}-${{ github.run_attempt }}-
+      PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The eval secrets are set
+        run: |
+          missing=()
+          for name in PINECONE_API_KEY GOOGLE_API_KEY GROQ_API_KEY; do
+            [[ -n ${!name} ]] || missing+=("$name")
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::repository secrets not set: ${missing[*]} (docs/08-deployment-cicd.md § 8.4)"
+            exit 1
+          fi
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - uses: actions/cache@v4
+        with:
+          path: .models
+          key: fastembed-${{ hashFiles('taxlens/config.py') }}
+      - uses: actions/cache@v4
+        with:
+          path: data/eval_corpus
+          key: eval-corpus-${{ hashFiles('data/sources.yaml', 'eval/subsets.yaml') }}
+      - run: uv run python -m scripts.download_sources --subset ci --dest data/eval_corpus
+      - run: uv run python -m scripts.init_pinecone --index "$PINECONE_INDEX"
+      - run: uv run alembic upgrade head
+      - run: uv run python -m scripts.seed_index data/eval_corpus --wait
+      - name: Run the CI subset
+        run: uv run python -m eval.run_eval --subset ci --out eval/results.json
+      # Against the current baseline, for the PR description: a drop doesn't stop the PR, the
+      # reviewer decides whether the new numbers are the bar from now on.
+      - name: Compare with the current baseline (report only)
+        continue-on-error: true
+        run: uv run python -m eval.check_thresholds eval/results.json
+      - name: Write eval/baseline.json (run metadata and summary, not the per-question answers)
+        run: |
+          jq '{meta, summary}' eval/results.json > eval/baseline.json
+          cat eval/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Open the baseline PR
+        env:
+          GH_TOKEN: ${{ secrets.BASELINE_PR_TOKEN || github.token }}
+          HAS_PR_TOKEN: ${{ secrets.BASELINE_PR_TOKEN != '' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          branch="chore/eval-baseline-${{ github.run_id }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add eval/baseline.json
+          git commit -q -m "chore(eval): update baseline" -m "From $RUN_URL (CI subset on ${GITHUB_SHA::7})."
+          git push -q origin "$branch"
+          {
+            echo "New eval baseline from the CI subset on \`main\` at ${GITHUB_SHA::7} ([run]($RUN_URL))."
+            echo "Merging it makes these numbers the bar the \`eval\` gate compares every PR with."
+            echo
+            cat eval/summary.md
+            if [[ $HAS_PR_TOKEN != true ]]; then
+              echo
+              echo "> Opened with GITHUB_TOKEN, so CI has not run here: close and reopen this PR to start it."
+            fi
+          } > "$RUNNER_TEMP/body.md"
+          gh pr create --base main --head "$branch" \
+            --title "chore(eval): update baseline" --body-file "$RUNNER_TEMP/body.md"
+      - name: Delete this run's Pinecone namespaces
+        if: always() && env.PINECONE_API_KEY != ''
+        run: uv run python -m scripts.cleanup_pinecone --prefix "$PINECONE_NAMESPACE_PREFIX"
