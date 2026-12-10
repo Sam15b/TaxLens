@@ -266,8 +266,9 @@ GitHub repository settings (step by step, with checks: [runbook](runbook.md) § 
 - **GHCR:** the `taxlens` package gives this repository *Write* under *Manage Actions access*,
   and stays public
 - **Branch protection** on `main`: require PRs and the `lint-test`, `gitleaks` and `eval`
-  checks. Make `eval` required only once its secrets are set and it has passed once: until
-  then it fails on every PR
+  checks. Make `eval` required only once its secrets are set, it has passed once, and the
+  repository variable `EVAL_REQUIRED=true` is set: a skipped job counts as passed, so without
+  the variable a deleted key would quietly turn the gate off
 
 ## 8.4 Pipeline: `.github/workflows/ci.yml`
 
@@ -275,9 +276,14 @@ The listing below is the target. The workflow in the repo runs `lint-test`, `git
 (the repository contract tests on the emulator), `eval` and `docker-image` on every PR, then
 `build → deploy → smoke`. Where it differs from the outline:
 
-- `eval` needs `lint-test` (one job: lint and tests together). Its namespace prefix is
-  `ci-<run_id>-<run_attempt>-`, so a re-run never meets the first attempt's vectors. It checks the
-  three secrets first and fails with their names if one is missing; it makes sure the
+- A small `eval-keys` job checks the three secrets first. While any is missing (the keys are
+  added at the end of the build, issue #29) it passes with a notice naming them, and `eval` is
+  skipped, so PRs stay green and `build` still runs. With the repository variable
+  `EVAL_REQUIRED=true`, a missing key fails `eval-keys` instead. Once the secrets exist, `eval`
+  runs with no further change.
+- `eval` needs `lint-test` (one job: lint and tests together) and `eval-keys`. Its namespace
+  prefix is `ci-<run_id>-<run_attempt>-`, so a re-run never meets the first attempt's vectors. It
+  makes sure the
   `taxlens-ci` index exists (`scripts/init_pinecone.py`, a no-op once it does); it caches the
   FastEmbed models as well as the corpus (keyed on `data/sources.yaml` and `eval/subsets.yaml`),
   so a cache hit downloads nothing. `scripts/cleanup_pinecone.py` refuses an empty prefix and any
@@ -286,10 +292,10 @@ The listing below is the target. The workflow in the repo runs `lint-test`, `git
 - The PR comment is found by a `<!-- taxlens-eval -->` marker and the `github-actions[bot]`
   author, then edited with the REST API (`gh api`), not with `gh pr comment --edit-last`, which
   edits the token user's last comment whichever workflow wrote it. A run that stops before the
-  gate still comments ("did not finish" / the missing secrets). The artifact is `eval-results`
+  gate still comments ("did not finish"). The artifact is `eval-results`
   (`results.json` + `summary.md`).
 - `build` needs `lint-test`, `gitleaks`, `docker-image` and `eval` (`if: !cancelled() &&
-  !failure()`, so a fork PR, where `eval` is skipped, still builds). A failed gate therefore never
+  !failure()`, so a fork PR or a run without the keys, where `eval` is skipped, still builds). A failed gate therefore never
   reaches `deploy`. `docker-image` tests the image and fills the GHA layer cache that `build`
   reuses. On `main` `build` skips the push when `sha-<sha>` is already in GHCR (a re-run deploys
   the same bits), and fails if the package can't be pulled anonymously.

@@ -137,9 +137,9 @@ Run once, after the first deployment (§ 1) works. Steps a and b are in docs/08 
 | d | Secrets on the `production` environment: `AZURE_CLIENT_ID` (the app id), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `SMOKE_TOKEN` (§ 3.2). None of them opens Azure on its own: OIDC needs this repository's run | `gh secret list --env production` |
 | e | GHCR lets this repository's workflows push: Packages > taxlens > Package settings > *Manage Actions access* > add `Sam15b/TaxLens` with role **Write** (the package was first pushed by hand, so it isn't linked yet). Keep visibility **Public** | The next `build` on `main` pushes; a private package fails its *pulled anonymously* step |
 | f | Optional repository variables `AZURE_RESOURCE_GROUP`, `API_APP`, `INDEXER_JOB` if you changed the names in `infra/config.env` (defaults: `rg-taxlens`, `ca-taxlens-api`, `caj-taxlens-indexer`) | — |
-| g | Repository secrets (Settings > Secrets and variables > Actions > *Repository*): `PINECONE_API_KEY`, `GOOGLE_API_KEY`, `GROQ_API_KEY` for the `eval` job and the baseline workflow, `LANGSMITH_API_KEY` for the nightly run. The deployed apps read theirs from Key Vault, not from these | `gh secret list` shows four; the next PR's `eval` job gets past *The eval secrets are set* |
+| g | Repository secrets (Settings > Secrets and variables > Actions > *Repository*): `PINECONE_API_KEY`, `GOOGLE_API_KEY`, `GROQ_API_KEY` for the `eval` job and the baseline workflow, `LANGSMITH_API_KEY` for the nightly run. The deployed apps read theirs from Key Vault, not from these | `gh secret list` shows four; on the next PR the `eval` job runs instead of being skipped (until then `eval-keys` passes with a notice naming the missing keys) |
 | h | Settings > Actions > General > *Allow GitHub Actions to create and approve pull requests* (the baseline workflow opens a PR) | § 5.2 opens its PR |
-| i | Branch protection on `main`: require a PR and the `lint-test`, `gitleaks` and `eval` checks. Add `eval` only after g, once it has passed on a PR: before that it fails everywhere and would block every merge | A direct push to `main` is refused; a PR with a red `eval` can't be merged |
+| i | After g and a first green `eval`: set the repository variable `EVAL_REQUIRED=true` (a missing key then fails CI instead of skipping the gate), and protect `main`: require a PR and the `lint-test`, `gitleaks` and `eval` checks. A skipped job counts as passed, so don't require `eval` without the variable | A direct push to `main` is refused; a PR with a red `eval` can't be merged |
 
 ### 3.2 The smoke-test account and `SMOKE_TOKEN`
 
@@ -254,8 +254,10 @@ numbers next to the old ones. Review the table, then merge it like any PR. Witho
   `eval-results` artifact has every question's answer, top hits and scores.
 - **`N/41 questions errored`**: usually a free-tier limit (429s after the retries). Re-run the
   job the next day, or shrink `ci:` in `eval/subsets.yaml` (docs/08 § 8.4, free-tier cost).
-- **Before scoring** (download, seed, a missing secret): the comment says "did not finish" or
-  names the secret; the job log has the step.
+- **Before scoring** (download, seed): the comment says "did not finish"; the job log has the
+  step.
+- **`eval-keys` failed**: `EVAL_REQUIRED=true` and a secret is missing or was deleted; its log
+  names it. (Without the variable, the same situation skips `eval` with a notice.)
 
 ## Measured
 

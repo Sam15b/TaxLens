@@ -80,14 +80,49 @@ jobs:
       - run: uv run python -m scripts.init_cosmos
       - run: uv run pytest -m cosmos -v
 
+  # Are the eval's API keys set? Until they are added (issue #29), `eval` is skipped with a notice
+  # instead of failing every PR. Once they exist, set the repository variable EVAL_REQUIRED=true:
+  # from then on a missing key fails here, so the gate can't quietly turn into a skip. Fork PRs
+  # get no secrets, so they skip both jobs.
+  eval-keys:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    env:
+      EVAL_REQUIRED: ${{ vars.EVAL_REQUIRED }}
+      PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+    steps:
+      - id: check
+        name: The eval secrets are set
+        run: |
+          missing=()
+          for name in PINECONE_API_KEY GOOGLE_API_KEY GROQ_API_KEY; do
+            [[ -n ${!name} ]] || missing+=("$name")
+          done
+          if (( ! ${#missing[@]} )); then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+          msg="repository secrets not set: ${missing[*]} (docs/08-deployment-cicd.md § 8.4)"
+          if [[ $EVAL_REQUIRED == true ]]; then
+            echo "::error::$msg; EVAL_REQUIRED=true, so the eval gate can't be skipped"
+            exit 1
+          fi
+          echo "::notice::eval gate skipped: $msg"
+          printf '### Eval gate skipped\n\n%s\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
+
   # The quality gate (docs/06-evaluation.md § 6.5): the CI subset of the golden set (eval/subsets.yaml)
   # through the full answer graph against the taxlens-ci index, scored against eval/thresholds.toml
   # and eval/baseline.json. The corpus goes into namespaces only this run uses
-  # (ci-<run id>-<attempt>-), which are deleted at the end whatever happened. Fork PRs get no
-  # secrets, so they skip the job instead of failing it. Free tier: docs/08 § 8.4.
+  # (ci-<run id>-<attempt>-), which are deleted at the end whatever happened. It runs only when
+  # eval-keys found the secrets. Free tier: docs/08 § 8.4.
   eval:
-    needs: lint-test
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: [lint-test, eval-keys]
+    if: needs.eval-keys.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -106,18 +141,6 @@ jobs:
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
     steps:
       - uses: actions/checkout@v4
-      - name: The eval secrets are set
-        run: |
-          missing=()
-          for name in PINECONE_API_KEY GOOGLE_API_KEY GROQ_API_KEY; do
-            [[ -n ${!name} ]] || missing+=("$name")
-          done
-          if (( ${#missing[@]} )); then
-            msg="repository secrets not set: ${missing[*]} (docs/08-deployment-cicd.md § 8.4)"
-            echo "::error::$msg"
-            printf '## Eval gate: ❌ not run\n\n%s\n' "$msg" > eval/summary.md
-            exit 1
-          fi
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
@@ -228,7 +251,8 @@ jobs:
 
   # The image Azure runs, tagged sha-<full commit sha> (plus latest on main). Pull requests build it
   # without pushing; main pushes it, once the tests, the eval gate and the image checks above have
-  # passed. A fork PR skips the eval job; the build still runs there, as no needed job failed.
+  # passed. A fork PR, or a run before the eval secrets exist, skips the eval job; the build still
+  # runs there, as no needed job failed.
   build:
     needs: [lint-test, gitleaks, docker-image, eval]
     if: ${{ !cancelled() && !failure() }}

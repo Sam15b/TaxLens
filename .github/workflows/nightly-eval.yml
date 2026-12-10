@@ -26,7 +26,42 @@ permissions:
   contents: read
 
 jobs:
+  # As in ci.yml: until the keys exist (issue #29) the eval is skipped with a notice, so the
+  # scheduled run doesn't fail every night; EVAL_REQUIRED=true makes a missing key fail again.
+  eval-keys:
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    env:
+      EVAL_REQUIRED: ${{ vars.EVAL_REQUIRED }}
+      PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
+    steps:
+      - id: check
+        name: The eval secrets are set
+        run: |
+          missing=()
+          for name in PINECONE_API_KEY GOOGLE_API_KEY GROQ_API_KEY LANGSMITH_API_KEY; do
+            [[ -n ${!name} ]] || missing+=("$name")
+          done
+          if (( ! ${#missing[@]} )); then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+          msg="repository secrets not set: ${missing[*]} (docs/08-deployment-cicd.md § 8.4)"
+          if [[ $EVAL_REQUIRED == true ]]; then
+            echo "::error::$msg"
+            exit 1
+          fi
+          echo "::notice::nightly eval skipped: $msg"
+          printf '### Nightly eval skipped\n\n%s\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
+
   eval:
+    needs: eval-keys
+    if: needs.eval-keys.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -46,16 +81,6 @@ jobs:
       LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
     steps:
       - uses: actions/checkout@v4
-      - name: The eval secrets are set
-        run: |
-          missing=()
-          for name in PINECONE_API_KEY GOOGLE_API_KEY GROQ_API_KEY LANGSMITH_API_KEY; do
-            [[ -n ${!name} ]] || missing+=("$name")
-          done
-          if (( ${#missing[@]} )); then
-            echo "::error::repository secrets not set: ${missing[*]} (docs/08-deployment-cicd.md § 8.4)"
-            exit 1
-          fi
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true

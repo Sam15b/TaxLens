@@ -4,6 +4,9 @@ Nothing here runs a workflow: CI itself shows whether they work. These pin what 
 quota or production data when it goes wrong (docs/08-deployment-cicd.md § 8.4-8.6).
 """
 
+import os
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +43,59 @@ def test_eval_uses_the_ci_index_and_a_per_run_namespace(ci: dict[str, Any]) -> N
 
 
 def test_eval_skips_fork_prs(ci: dict[str, Any]) -> None:
-    assert "head.repo.full_name == github.repository" in ci["jobs"]["eval"]["if"]
+    assert "head.repo.full_name == github.repository" in ci["jobs"]["eval-keys"]["if"]
+    assert "eval-keys" in ci["jobs"]["eval"]["needs"]  # a skipped eval-keys skips eval too
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "nightly-eval.yml"])
+def test_eval_runs_only_when_eval_keys_found_the_secrets(name: str) -> None:
+    jobs = workflow(name)["jobs"]
+    assert jobs["eval"]["if"] == "needs.eval-keys.outputs.ready == 'true'"
+    assert jobs["eval-keys"]["outputs"]["ready"] == "${{ steps.check.outputs.ready }}"
+    assert jobs["eval-keys"]["env"]["EVAL_REQUIRED"] == "${{ vars.EVAL_REQUIRED }}"
+
+
+def run_key_check(name: str, tmp_path: Path, **env: str) -> tuple[int, str]:
+    """The eval-keys step of a workflow, run by bash: (exit code, what it wrote to the outputs)."""
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash is not installed")
+    script = workflow(name)["jobs"]["eval-keys"]["steps"][0]["run"]
+    outputs, summary = tmp_path / "outputs", tmp_path / "summary"
+    full_env = {
+        "PATH": os.environ.get("PATH", ""),
+        "GITHUB_OUTPUT": str(outputs),
+        "GITHUB_STEP_SUMMARY": str(summary),
+        **env,
+    }
+    done = subprocess.run(  # noqa: S603 - our own workflow step, fixed arguments
+        [bash, "-e"], input=script.encode(), env=full_env, capture_output=True, check=False
+    )
+    return done.returncode, outputs.read_text(encoding="utf-8").strip()
+
+
+KEYS = {
+    "PINECONE_API_KEY": "p",
+    "GOOGLE_API_KEY": "g",
+    "GROQ_API_KEY": "q",
+    "LANGSMITH_API_KEY": "l",
+}
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "nightly-eval.yml"])
+def test_no_keys_yet_skips_the_eval_without_failing(name: str, tmp_path: Path) -> None:
+    assert run_key_check(name, tmp_path) == (0, "ready=false")
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "nightly-eval.yml"])
+def test_with_eval_required_a_missing_key_fails(name: str, tmp_path: Path) -> None:
+    env = {k: v for k, v in KEYS.items() if k != "GROQ_API_KEY"}
+    assert run_key_check(name, tmp_path, EVAL_REQUIRED="true", **env) == (1, "ready=false")
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "nightly-eval.yml"])
+def test_all_keys_set_runs_the_eval(name: str, tmp_path: Path) -> None:
+    assert run_key_check(name, tmp_path, EVAL_REQUIRED="true", **KEYS) == (0, "ready=true")
 
 
 def test_eval_cleans_up_its_namespaces_whatever_happened(ci: dict[str, Any]) -> None:
