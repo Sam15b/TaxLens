@@ -786,6 +786,18 @@ set is refused or neutralised; `docker compose up` gives a working stack.
 > Runbook § 3 has the one-time setup and rollback. Still to do (#29): the Entra app and
 > federated credential, the `production` environment and its secrets, GHCR Actions access,
 > branch protection, and the first green `build → deploy → smoke` run on a merge.
+>
+> **Progress (2026-12-10):** Sprint 4 day 22 is done in code. `ci.yml` has an `eval` job: the
+> 41-question CI subset through the full graph against the `taxlens-ci` index, seeded into
+> namespaces only that run uses (`ci-<run_id>-<attempt>-`) and deleted at the end whatever
+> happened (`scripts/cleanup_pinecone.py`, which refuses an empty prefix or one that could match
+> real namespaces). The gate's table goes to the job summary and to one PR comment that each push
+> edits; `results.json` is an artifact; fork PRs skip the job, and `build` (so `deploy`) needs it.
+> `nightly-eval.yml` runs the whole set as a LangSmith experiment at 02:00 IST, with the Cosmos
+> contract tests; `update-baseline.yml` opens the `chore(eval): update baseline` PR by hand. One
+> PR run costs about 7–8 k Pinecone write units and ~120 LLM calls (docs/08 § 8.4). Still to do
+> (#29): the repository secrets, the first green `eval` run and its comment, `eval` as a required
+> check, the first nightly and baseline runs, and the measured free-tier usage.
 
 - [x] `infra/deploy.sh`, part 1: RG, Storage (container + 2 queues), Event Grid subscription,
       Cosmos DB (free tier, containers, data-plane RBAC), Key Vault, managed identity (written and
@@ -796,9 +808,13 @@ set is refused or neutralised; `docker compose up` gives a working stack.
 - [x] Storage, Cosmos and Key Vault clients use `DefaultAzureCredential` when no key/connection string is set
 - [ ] GitHub OIDC federated credential (no Azure secrets in GitHub) (the workflow side is done:
       `azure/login@v2` with `id-token: write`; creating the credential is on #29)
-- [ ] `.github/workflows/ci.yml`: lint → test → eval → build → deploy (all but `eval`, which is
-      day 22; plus `gitleaks` and `smoke`)
-- [ ] `eval/check_thresholds.py` + `baseline.json`; the PR comment shows the eval delta
+- [x] `.github/workflows/ci.yml`: lint → test → eval → build → deploy (plus `gitleaks` and
+      `smoke`; the `eval` job's first live run needs the repository secrets, #29)
+- [x] Nightly full eval (`nightly-eval.yml`, LangSmith experiment) and the manual
+      `update-baseline.yml` workflow (first runs on #29)
+- [ ] `eval/check_thresholds.py` + `baseline.json`; the PR comment shows the eval delta (the gate
+      and the edited PR comment are built; `baseline.json` comes from the first
+      `update-baseline` run)
 - [x] Smoke test after deploy (`/ready`, `/health`, one `/ask`) (written and tested against a
       fake API; the first real run is still to do)
 - [ ] Budget alert on the resource group
