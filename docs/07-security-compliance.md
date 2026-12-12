@@ -10,9 +10,11 @@
 | T4 | Prompt injection in an uploaded document or question | ingest, `/ask` | Delimited sources, scanner, chunk quarantine, output validation (§ 7.5) |
 | T5 | Stolen or forged token | API | Short-lived JWT, argon2 passwords, scopes (§ 7.4) |
 | T6 | Leaked secrets | repo, images | Key Vault + managed identity; no secrets in code, images or GitHub (§ 7.7) |
-| T7 | Malicious file (zip bomb, non-PDF) | `/ingest` | Size limit, magic-byte check, page limit, parse in the worker, not the API |
+| T7 | Malicious file (zip bomb, non-PDF) | `/ingest` | Size limit (while the body arrives, before auth), magic-byte check, page limit, encrypted PDFs refused, parse in the worker, not the API (§ 7.4) |
 | T8 | Actions can't be traced afterwards | everything | Append-only audit log (§ 7.6) |
 | T9 | Wrong answer presented as fact | `/ask` | Mandatory valid citations, NOT_FOUND fallback, disclaimer |
+| T10 | Password guessing, or one user burning the free LLM quota | `/auth/token`, `/ask`, `/review` | Rate limits per client address / per user (§ 7.4) |
+| T11 | A dependency with a known vulnerability | image | `pip-audit` on every PR (warns), weekly Dependabot PRs |
 
 ## 7.2 PII masking
 
@@ -214,6 +216,26 @@ argon2 check. `tests/unit/test_route_auth.py` fails for any route in the OpenAPI
 `/health`, `/ready` and `/auth/token`, that answers without a token. For "Login with Microsoft/Google" later, swap the token issuer
 for Entra ID / Google OIDC and keep the scope checks unchanged.
 
+**Rate limits and uploads (day 23):**
+
+- **Limits.** `slowapi` with a moving window: `/ask` 30/min and `/review` 10/min per user id,
+  `/auth/token` 5/min per client address. The check runs after the auth dependencies (so the id is
+  one the token proved) and before the argon2 hash (so a flood of logins costs no CPU).
+- **Which address.** Behind the Container Apps ingress every connection comes from the proxy, so
+  one attacker would use up everyone's logins. `TRUSTED_PROXY_HOPS=1` (set by `infra/deploy.sh`)
+  takes the last `X-Forwarded-For` entry, the one the ingress added; entries further left are
+  whatever the caller sent. With 0 (the default) the header is ignored. IPv6 callers count per /64.
+- **Limits of the limits.** Counters are in the process: exact with `--max-replicas 1`, reset by a
+  restart or scale-to-zero, and N times looser with N replicas (point slowapi at Redis then).
+  Guessing one account's password from many addresses is not slowed down; `login_failed` audit
+  rows show it.
+- **Request size.** FastAPI reads the whole body before the auth dependencies run.
+  `BodySizeLimitMiddleware` answers 413 from the `Content-Length`, or once `MAX_UPLOAD_MB` + 1 MB
+  has arrived, so nobody can fill the disk without a token.
+- **PDFs.** The worker checks for a password and the page count (`MAX_PDF_PAGES`, 1500; the
+  longest real source has 1,098) before it reads a page. Such a document is `failed` at once: no
+  retries, no poison message.
+
 ## 7.5 Prompt-injection defences
 
 | Layer | What |
@@ -277,8 +299,9 @@ exactly one row, whatever happened:
 
 - **Failures are rows too.** The dependency is entered before the auth dependencies, so their 403s
   (missing scope, not a member) and 422s are thrown into it and recorded as `refused`; 404 is
-  `not_found`, anything else `error`. Only a 401 is not recorded: an unauthenticated caller has
-  no identity to attribute.
+  `not_found`, anything else `error`. Two are not recorded: a 401 (an unauthenticated caller has
+  no identity to attribute) and a 429 (a flood must not become a flood of writes; the calls that
+  used up the limit are in the log).
 - **Partition.** The workspace the route confirmed; for a refused `X-Workspace-Id`, that
   workspace if it exists, so the attempt shows in the tenant's own history; otherwise `_system`,
   which also holds `login`, `login_failed` and `redact`. Ids starting with `_` can't be created,

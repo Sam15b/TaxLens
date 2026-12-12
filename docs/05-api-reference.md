@@ -20,11 +20,16 @@ FastAPI generates the OpenAPI spec automatically. In a running app it is at `/do
 | 400 | Validation passed but the request makes no sense (e.g. an empty PDF); `invalid_grant` for a failed login |
 | 401 | Missing, invalid or expired token, or the user was deleted or deactivated (`unauthorized` / `invalid_token`, with a `WWW-Authenticate: Bearer` header) |
 | 403 | Missing scope (`insufficient_scope`), or not a member of the workspace (`forbidden`) |
-| 413 | Upload larger than `MAX_UPLOAD_MB` |
+| 413 | Upload larger than `MAX_UPLOAD_MB`. A body far over it is cut off while it arrives, before authentication |
 | 415 | Not a PDF (checked by magic bytes, not just the extension) |
 | 422 | Pydantic validation error (`validation_error`). The rejected input is never repeated, since it may hold PII |
-| 429 | Rate limit (optional, via `slowapi`) |
+| 429 | Over a rate limit (`rate_limited`); `Retry-After` says how many seconds to wait |
 | 503 | LLM provider and fallback both unavailable |
+
+Rate limits (moving window, `taxlens/api/ratelimit.py`): `/ask` 30 a minute and `/review` 10 a
+minute per user, `/auth/token` 5 a minute per client address, right or wrong passwords alike.
+Requests refused with 401, 403 or 422 don't count. The numbers are settings (`RATE_LIMIT_ASK`,
+`RATE_LIMIT_REVIEW`, `RATE_LIMIT_LOGIN`).
 
 ## 5.2 `POST /auth/token`
 
@@ -74,7 +79,10 @@ title=AY 2024-25 intimation    # optional
 Uploading the same file to the same workspace again returns the existing `document_id` with
 `"duplicate": true`, because documents are deduplicated by sha256. A duplicate of a document that
 `failed` is queued again. Other answers: `400 empty_file`, `413`, `415` (magic bytes, not the file
-name), `503 queue_unavailable` (the document is marked `failed`, so uploading again retries).
+name), `400 bad_request` for a file name over 255 characters, `503 queue_unavailable` (the document
+is marked `failed`, so uploading again retries). The PDF itself is opened by the worker only: one
+that is password-protected or longer than `MAX_PDF_PAGES` (1500) is accepted, then ends `failed`
+with the reason in `error`. The file name is used for nothing: not stored, not part of any path.
 Only a user with the `admin` scope can add to the `public` workspace, and never a `client_doc`.
 The text of every document in a client workspace is masked before it is chunked, whatever its
 `doc_type`. Audited as `ingest`, with the file's sha256 as `request_hash`.

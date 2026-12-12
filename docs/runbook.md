@@ -259,6 +259,27 @@ numbers next to the old ones. Review the table, then merge it like any PR. Witho
 - **`eval-keys` failed**: `EVAL_REQUIRED=true` and a secret is missing or was deleted; its log
   names it. (Without the variable, the same situation skips `eval` with a notice.)
 
+### 5.4 Proving the gate (once, when the keys exist)
+
+The evidence for the README is a real PR that the gate blocked. Do this after the secrets are set,
+`eval` has passed on a PR, and `eval/baseline.json` is merged (§ 5.2):
+
+```bash
+git switch main && git pull && git switch -c demo/eval-gate-k1
+sed -i 's/retrieval_k: int = 8/retrieval_k: int = 1/' taxlens/config.py
+git commit -am "exp(retrieval): set retrieval_k to 1 to demonstrate eval gate"
+git push -u origin HEAD
+gh pr create --base main --title "demo: eval gate blocks a retrieval regression" \
+  --body "Deliberately worse: one retrieved chunk instead of eight. Not for merging."
+```
+
+1. Wait for `eval` to go red and the comment to show which metrics fell. If it stays green, the
+   demo has found a hole in the thresholds: fix that first.
+2. Save a screenshot of the check and the comment as `docs/img/eval-gate-fail.png`.
+3. `gh pr close <number>`, without merging and without deleting the PR or its comment.
+4. In the README's *Quality gate* section, replace the "live demo" note with the link and the
+   screenshot.
+
 ## Measured
 
 Filled in from the first real run (issue #29).
