@@ -446,6 +446,9 @@ def test_api_runs_against_cosmos_pinecone_prod_and_the_identity(provisioned: Pro
     assert env["AZURE_STORAGE_ACCOUNT_URL"] == "https://sttaxlensabc123.blob.core.windows.net"
     assert env["AZURE_STORAGE_QUEUE_URL"] == "https://sttaxlensabc123.queue.core.windows.net"
     assert env["PHOENIX_COLLECTOR_ENDPOINT"] == ""
+    # Behind the ingress every request has the proxy's address: without this, one client's failed
+    # logins would lock everyone out.
+    assert env["TRUSTED_PROXY_HOPS"] == "1"
 
 
 def test_api_refuses_to_start_without_its_secrets(deploy: Deploy) -> None:

@@ -6,7 +6,7 @@ See docs/02-project-structure.md § 2.3.
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Provider = Literal["gemini", "groq", "ollama"]
@@ -82,6 +82,14 @@ class Settings(BaseSettings):
     jwt_secret: SecretStr = SecretStr("change-me")
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60
+
+    # ── Rate limits (taxlens/api/ratelimit.py): calls per minute ─────
+    rate_limit_ask: int = Field(default=30, ge=1)  # per user
+    rate_limit_review: int = Field(default=10, ge=1)  # per user
+    rate_limit_login: int = Field(default=5, ge=1)  # POST /auth/token, per client IP
+    # Reverse proxies in front of the API, i.e. how many X-Forwarded-For entries (from the right)
+    # can be trusted. 0 = none, ignore the header; 1 = Azure Container Apps ingress.
+    trusted_proxy_hops: int = Field(default=0, ge=0)
 
     # ── Observability ────────────────────────────────────────────────
     phoenix_collector_endpoint: str | None = "http://localhost:6006/v1/traces"

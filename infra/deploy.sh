@@ -538,8 +538,10 @@ step_api() {
     secrets+=("$(kv_ref "$name")")
     envs+=("$(secret_env "$name")")
   done
+  # The ingress is one proxy: rate limits count the client address it appends to X-Forwarded-For.
+  envs+=(TRUSTED_PROXY_HOPS=1)
   # min 0 / max 1 replicas: no cost while idle (the first request after that is a cold start),
-  # and one replica stays inside the free grant. 1 CPU / 2 GiB fits the embedding models.
+  # one replica stays inside the free grant, and the in-memory rate limits are exact. 1 CPU / 2 GiB fits the embedding models.
   az containerapp create -n "$API_APP" -g "$RG" --environment "$CAE" --image "$IMAGE" \
     --user-assigned "$ID_RES" --ingress external --target-port 8000 \
     --cpu 1 --memory 2Gi --min-replicas 0 --max-replicas 1 \

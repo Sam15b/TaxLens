@@ -10,7 +10,7 @@ Audited as ``ask`` (filed under the workspace, or ``public`` without one), or as
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Security
+from fastapi import APIRouter, Depends, Request, Security
 
 from taxlens.agent.citations import is_not_found
 from taxlens.agent.graph import answer_question
@@ -19,6 +19,7 @@ from taxlens.agent.nodes.qa import search_workspaces
 from taxlens.agent.prompts import PROMPT_VERSION
 from taxlens.api.deps import CurrentUser, audit_event, get_current_user, get_optional_workspace
 from taxlens.api.middleware import current_request_id
+from taxlens.api.ratelimit import limiter, per_minute
 from taxlens.api.schemas import (
     AskRequest,
     AskResponse,
@@ -26,6 +27,7 @@ from taxlens.api.schemas import (
     ErrorResponse,
     TaxResultOut,
 )
+from taxlens.config import settings
 from taxlens.llm.providers import model_name
 from taxlens.observability.tracing import current_trace_id, request_span
 from taxlens.security.audit import AuditRecord, request_hash
@@ -63,10 +65,13 @@ def to_response(result: dict[str, Any], trace_id: str | None = None) -> AskRespo
         401: {"model": ErrorResponse, "description": "Missing, invalid or expired token"},
         403: {"model": ErrorResponse, "description": "No `ask` scope, or not a member"},
         422: {"model": ErrorResponse, "description": "Validation error"},
+        429: {"model": ErrorResponse, "description": "Over the rate limit; see `Retry-After`"},
         503: {"model": ErrorResponse, "description": "No LLM provider available"},
     },
 )
+@limiter.limit(lambda: per_minute(settings.rate_limit_ask))
 def ask(
+    request: Request,
     req: AskRequest,
     audit: Annotated[AuditRecord, Depends(audit_event("ask"))],
     user: Annotated[CurrentUser, Security(get_current_user, scopes=["ask"])],
