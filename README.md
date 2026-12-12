@@ -48,7 +48,11 @@ names, phone numbers) **before** any text reaches an LLM.
 > throwaway Pinecone namespaces and gets one comment with the metrics table, edited on each push;
 > a failed gate stops the image build and so the deploy. A nightly run scores the whole golden set
 > as a LangSmith experiment, and the baseline only changes through a PR a workflow opens. The
-> first live runs wait for the API keys. Next: day 23, proving the gate on a deliberately worse PR
+> first live runs wait for the API keys. Day 23: the gate fails a deliberately worse retrieval
+> setting in an offline run ([quality gate](#quality-gate)); rate limits on `/ask`, `/review` and
+> login; uploads are cut off at the size limit before authentication, and password-protected or
+> overlong PDFs fail with a clear reason; `pip-audit` and Dependabot watch the dependencies. Next:
+> day 24, fixes from production and the Sprint 4 demo
 > ([progress](docs/04-build-guide.md#week-4--azure--cicd-with-the-eval-gate)).
 
 ## Why it's interesting

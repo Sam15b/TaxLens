@@ -798,6 +798,17 @@ set is refused or neutralised; `docker compose up` gives a working stack.
 > PR run costs about 7–8 k Pinecone write units and ~120 LLM calls (docs/08 § 8.4). Still to do
 > (#29): the repository secrets, the first green `eval` run and its comment, `eval` as a required
 > check, the first nightly and baseline runs, and the measured free-tier usage.
+>
+> **Progress (2026-12-12):** Sprint 4 day 23 is done in code. The gate is proven offline: on the CI
+> corpus and subset with the hybrid in-memory index, hit@5 is 0.909 at `k=8` (passes) and 0.576 at
+> `k=1` (fails on the floor and the regression rule); the README has the numbers. `/ask`,
+> `/review` and `/auth/token` are rate limited (30 and 10 a minute per user, 5 per client address;
+> 429 with `Retry-After`), reading the client address from the ingress's own `X-Forwarded-For`
+> entry. Oversized bodies are cut off before authentication, the worker refuses password-protected
+> PDFs and ones over 1,500 pages without retrying, and file names are length-checked and never
+> used. CI runs `pip-audit` (warning only) and Dependabot opens weekly PRs. Still to do (#29): the
+> demo PR with a red `eval` check and its screenshot (runbook § 5.4), the Dependabot secrets, and
+> checking the client address in the first real deployment.
 
 - [x] `infra/deploy.sh`, part 1: RG, Storage (container + 2 queues), Event Grid subscription,
       Cosmos DB (free tier, containers, data-plane RBAC), Key Vault, managed identity (written and
@@ -815,6 +826,9 @@ set is refused or neutralised; `docker compose up` gives a working stack.
 - [ ] `eval/check_thresholds.py` + `baseline.json`; the PR comment shows the eval delta (the gate
       and the edited PR comment are built; `baseline.json` comes from the first
       `update-baseline` run)
+- [x] Rate limits, upload checks, `pip-audit` + Dependabot (day 23)
+- [ ] A demo PR that the gate blocks (`k=1`), linked from the README (proven offline; the live PR
+      needs the API keys, runbook § 5.4)
 - [x] Smoke test after deploy (`/ready`, `/health`, one `/ask`) (written and tested against a
       fake API; the first real run is still to do)
 - [ ] Budget alert on the resource group
