@@ -3,10 +3,12 @@ from pathlib import Path
 import pymupdf
 import pytest
 
+from taxlens.ingestion import loaders
 from taxlens.ingestion.loaders import (
     MIN_CHARS_PER_PAGE,
     SECTION_MARK,
     Page,
+    UnreadablePdfError,
     load_pdf,
     needs_ocr,
 )
@@ -69,6 +71,29 @@ def test_sample_notification_fixture() -> None:
 def test_missing_file_raises(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         load_pdf(tmp_path / "nope.pdf")
+
+
+def test_a_password_protected_pdf_is_refused_with_advice() -> None:
+    with pytest.raises(UnreadablePdfError, match="password-protected: remove the password"):
+        load_pdf(FIXTURES / "sample_encrypted.pdf")
+
+
+def test_a_pdf_that_only_restricts_printing_still_loads(tmp_path: Path) -> None:
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 72), BODY)
+    path = tmp_path / "restricted.pdf"
+    doc.save(path, encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw="owner", user_pw="")
+    assert "194J" in load_pdf(path)[0].text
+
+
+def test_the_page_limit_is_checked_before_any_page_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = make_pdf(tmp_path / "long.pdf", [BODY] * 4)
+    assert len(load_pdf(path, max_pages=4)) == 4
+    monkeypatch.setattr(loaders, "_page_text", lambda *_: pytest.fail("read a page"))
+    with pytest.raises(UnreadablePdfError, match="has 4 pages; the limit is 3"):
+        load_pdf(path, max_pages=3)
 
 
 def test_margin_notes_become_marked_section_headings() -> None:

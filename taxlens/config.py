@@ -74,6 +74,7 @@ class Settings(BaseSettings):
     ingest_queue: str = "ingest-jobs"
     poison_queue: str = "ingest-poison"
     max_upload_mb: int = 25
+    max_pdf_pages: int = 1500  # the longest real source, the Income-tax Act, 1961, has 1,098
     # Seconds a received job stays hidden. Must exceed the slowest ingest (the big Act), or a
     # second execution picks the same document up while the first is still on it.
     worker_visibility_timeout: int = 900

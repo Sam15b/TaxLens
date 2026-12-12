@@ -44,6 +44,11 @@ _DIFFERENCES = re.compile(r"/Differences\s*(\[[^\]]*\])")
 _PDF_TOKEN = re.compile(r"\d+|/[^\s/\[\]()<>{}%]+")  # integers and /Names inside an array
 
 
+class UnreadablePdfError(ValueError):
+    """A PDF that no retry will get through: password-protected or too long. The message tells
+    the uploader what to do."""
+
+
 @dataclass(frozen=True)
 class Page:
     number: int  # 1-based, as printed in citations
@@ -323,14 +328,29 @@ def _page_text(
     return "\n".join(out) + ("\n" if out else ""), found
 
 
-def load_pdf(path: Path | str) -> list[Page]:
-    """One ``Page`` per PDF page, in order. Raises ``FileNotFoundError`` for a missing file."""
+def _open_pdf(path: Path, max_pages: int | None) -> pymupdf.Document:
+    doc = pymupdf.open(path)
+    problem = None
+    if doc.needs_pass:  # a PDF that only restricts printing or copying opens without one
+        problem = "The PDF is password-protected: remove the password and upload it again"
+    elif max_pages is not None and doc.page_count > max_pages:
+        problem = f"The PDF has {doc.page_count} pages; the limit is {max_pages}"
+    if problem:
+        doc.close()
+        raise UnreadablePdfError(problem)
+    return doc
+
+
+def load_pdf(path: Path | str, *, max_pages: int | None = None) -> list[Page]:
+    """One ``Page`` per PDF page, in order. Raises ``FileNotFoundError`` for a missing file and
+    ``UnreadablePdfError``, before any page is read, for a password-protected file or one with more
+    than ``max_pages`` pages."""
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(path)
     pages = []
     font_cache: dict[int, dict[int, str] | None] = {}
-    with pymupdf.open(path) as doc:
+    with _open_pdf(path, max_pages) as doc:
         for i, pdf_page in enumerate(doc, start=1):
             text, headings = _page_text(pdf_page, _font_maps(pdf_page, font_cache))
             needs = len(text.strip()) < MIN_CHARS_PER_PAGE

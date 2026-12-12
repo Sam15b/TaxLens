@@ -11,7 +11,8 @@ and runs ``ingest_document`` on it (docs/01-architecture.md § 1.3 C):
 - A job that fails stays on the queue and comes back after the visibility timeout. Once it has
   been received more than ``MAX_DEQUEUE`` times it goes to the poison queue and its document is
   marked ``failed``. A message that can't be read at all goes there at once.
-- Done jobs are deleted. So are jobs whose document was deleted, or is already indexed.
+- Done jobs are deleted. So are jobs whose document was deleted, is already indexed, or is a PDF
+  no retry can read (password-protected, over ``MAX_PDF_PAGES``): that one is ``failed`` at once.
 
 Traced to Phoenix as ``taxlens-worker``: one ``ingest`` span per job, with the LlamaIndex spans of
 the pipeline under it. Client text is masked before the pipeline chunks it, so no span holds PII.
@@ -33,6 +34,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from taxlens.config import settings
+from taxlens.ingestion.loaders import UnreadablePdfError
 from taxlens.ingestion.pipeline import ingest_document, load_sources
 from taxlens.observability.tracing import request_span
 from taxlens.retrieval.base import VectorStore
@@ -147,6 +149,10 @@ class Indexer:
             log.error("message %s can't be processed (%s): moved to the poison queue", msg.id, exc)
             self.queue.to_poison(msg)
             return
+        except UnreadablePdfError as exc:
+            # The document is marked failed with the reason: its uploader can act on it, and
+            # neither a retry nor the poison queue would help.
+            log.warning("message %s: unreadable PDF (%s)", msg.id, exc)
         except Exception:
             # Not deleted: the message becomes visible again after the visibility timeout.
             log.exception(

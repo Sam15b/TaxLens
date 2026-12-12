@@ -18,6 +18,7 @@ from tests.fixtures.make_fixtures import TDS_EMAIL, TDS_NAME, TDS_PAN, TDS_PHONE
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 TDS_PDF = (FIXTURES / "sample_tds_certificate.pdf").read_bytes()
 ACT_PDF = (FIXTURES / "sample_act.pdf").read_bytes()
+ENCRYPTED_PDF = (FIXTURES / "sample_encrypted.pdf").read_bytes()
 ACT = {"id": "sample-act", "title": "Sample Act", "doc_type": "act", "act": "Sample Act, 2025"}
 
 
@@ -182,6 +183,33 @@ def test_a_corrupted_pdf_is_poisoned_after_five_attempts(
     stored = repo.get_document("ws-a", doc.id)
     assert stored is not None and stored.status == "failed"
     assert stored.error is not None and stored.error.startswith("gave up after 5 attempts: ")
+
+
+@pytest.mark.parametrize(
+    ("data", "reason"),
+    [(ENCRYPTED_PDF, "password-protected"), (ACT_PDF, "has 2 pages; the limit is 1")],
+)
+def test_a_pdf_no_retry_can_read_fails_at_once(
+    indexer: Indexer,
+    repo: SqliteRepository,
+    store: FakeVectorStore,
+    blobs: FakeBlobStore,
+    queue: FakeIngestQueue,
+    monkeypatch: pytest.MonkeyPatch,
+    data: bytes,
+    reason: str,
+) -> None:
+    monkeypatch.setattr(worker.settings, "max_pdf_pages", 1)
+    doc = upload(repo, blobs, queue, data)
+
+    indexer.process_batch()
+
+    stored = repo.get_document("ws-a", doc.id)
+    assert stored is not None and stored.status == "failed"
+    assert stored.error is not None and reason in stored.error
+    assert queue.messages == {} and queue.poison == []  # nothing to retry or to look at
+    assert store.count("ws-a") == 0
+    assert all(not p.exists() for p in blobs.temp_files)
 
 
 def test_a_message_that_cannot_be_read_is_poisoned_at_once(
