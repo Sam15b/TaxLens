@@ -303,7 +303,7 @@ jobs:
           echo "repo=$repo" >> "$GITHUB_OUTPUT"
           echo "image=ghcr.io/$repo:sha-${{ github.sha }}" >> "$GITHUB_OUTPUT"
       - if: env.PUSH == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
