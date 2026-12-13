@@ -48,7 +48,11 @@ names, phone numbers) **before** any text reaches an LLM.
 > throwaway Pinecone namespaces and gets one comment with the metrics table, edited on each push;
 > a failed gate stops the image build and so the deploy. A nightly run scores the whole golden set
 > as a LangSmith experiment, and the baseline only changes through a PR a workflow opens. The
-> first live runs wait for the API keys. Next: day 23, proving the gate on a deliberately worse PR
+> first live runs wait for the API keys. Day 23: the gate fails a deliberately worse retrieval
+> setting in an offline run ([quality gate](#quality-gate)); rate limits on `/ask`, `/review` and
+> login; uploads are cut off at the size limit before authentication, and password-protected or
+> overlong PDFs fail with a clear reason; `pip-audit` and Dependabot watch the dependencies. Next:
+> day 24, fixes from production and the Sprint 4 demo
 > ([progress](docs/04-build-guide.md#week-4--azure--cicd-with-the-eval-gate)).
 
 ## Why it's interesting
@@ -131,11 +135,41 @@ Details: [docs/02-project-structure.md](docs/02-project-structure.md).
 | [Security & compliance](docs/07-security-compliance.md) | PII masking, isolation, audit, prompt injection |
 | [Deployment & CI/CD](docs/08-deployment-cicd.md) | Azure (free tiers) + GitHub Actions |
 
+## Quality gate
+
+Every PR runs 41 golden questions through the whole system, and a PR that makes the answers worse
+can't reach production: a red `eval` job stops the image build, and so the deploy. A metric fails
+when it is under its floor **or** has dropped too far from the recorded baseline.
+
+| metric | floor | max drop vs baseline |
+|---|---:|---:|
+| hit@5 (a right source in the top 5) | 0.85 | 0.03 |
+| citation precision | 0.85 | 0.03 |
+| citation validity | 0.98 | 0.03 |
+| must-include rate | 0.75 | 0.03 |
+| answer correctness (LLM judge) | 0.70 | 0.05 |
+| refusal accuracy | 0.85 | 0.03 |
+| calculator exact match | 1.00 | 0.03 |
+
+**Does it catch a regression?** Retrieving one chunk instead of eight (`RETRIEVAL_K=1`) is a
+one-character change that breaks no unit test. Scored by the same gate script:
+
+| run | hit@5 | gate |
+|---|---:|:---:|
+| `k = 8` (current default) | 0.909 | ✅ passed |
+| `k = 1` | 0.576 | ❌ `0.576 < floor 0.85; dropped 0.333 vs baseline 0.909 (max 0.03)` |
+
+These are **offline, retrieval-only** runs (2026-12-12): the CI corpus (1,600 chunks) and subset on
+the in-memory index that ranks like the Pinecone one, so the LLM metrics aren't scored. The live
+demo, a PR with a red `eval` check, needs the API keys in the repository and is still to do
+([steps](docs/runbook.md#54-proving-the-gate-once-when-the-keys-exist)); its link and
+screenshot go here. Until the keys are set, the `eval` job is skipped with a notice.
+
 ## Eval results
 
 > **No live numbers yet.** The eval pipeline is complete, but the full run (and with it
 > `eval/baseline.json`) needs the Pinecone, Gemini/Groq and LangSmith keys. The offline retrieval
-> experiments need no keys; their first run was stopped by low memory and is still to do. Every
+> experiments need no keys; so far only the gate check above has run, on the CI subset. Every
 > cell below is filled from a recorded run, never estimated.
 
 **How it's measured** ([details](docs/06-evaluation.md)): a 100-question golden set, each

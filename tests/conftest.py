@@ -28,6 +28,7 @@ from taxlens.api.deps import (  # noqa: E402
     get_repository,
     get_vector_store,
 )
+from taxlens.api.ratelimit import limiter  # noqa: E402
 from taxlens.main import create_app  # noqa: E402
 from taxlens.security.auth import create_access_token, hash_password  # noqa: E402
 from taxlens.storage.base import Repository  # noqa: E402
@@ -155,6 +156,7 @@ def api_app(
     api_blobs: FakeBlobStore,
     api_queue: FakeIngestQueue,
 ) -> FastAPI:
+    limiter.reset()  # the counters are process-wide: don't inherit another test's logins
     app = create_app()
     app.dependency_overrides[get_repository] = lambda: api_repo
     app.dependency_overrides[get_vector_store] = lambda: api_store

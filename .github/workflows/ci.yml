@@ -53,6 +53,28 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_ENABLE_COMMENTS: false      # findings go to the job summary; no PR write access
 
+  # Known vulnerabilities in the locked runtime dependencies (what the image ships). It only warns:
+  # an advisory published today must not block a PR that has nothing to do with it. Dependabot
+  # opens the PRs that fix them.
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: pip-audit
+        run: |
+          uv export --frozen --no-dev --no-emit-project --no-hashes -q -o audit-requirements.txt
+          if uvx pip-audit@2.10.1 -r audit-requirements.txt --no-deps --disable-pip \
+              --format markdown --desc off > audit.md 2> audit.log; then
+            echo "No known vulnerabilities in the locked dependencies." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          cat audit.log audit.md
+          echo "::warning::pip-audit: $(tail -n 1 audit.log) (table in the job summary; not blocking)"
+          { echo "### pip-audit (not blocking)"; echo; cat audit.log; echo; cat audit.md; } >> "$GITHUB_STEP_SUMMARY"
+
   # Repository contract tests on the Cosmos DB Linux emulator (HTTP, a throwaway database per test).
   cosmos:
     runs-on: ubuntu-latest

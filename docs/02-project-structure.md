@@ -251,6 +251,7 @@ class Settings(BaseSettings):
     ingest_queue: str = "ingest-jobs"
     poison_queue: str = "ingest-poison"
     max_upload_mb: int = 25
+    max_pdf_pages: int = 1500
 
     # Auth
     jwt_secret: SecretStr = SecretStr("change-me")

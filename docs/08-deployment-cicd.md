@@ -196,8 +196,8 @@ ENVVARS=(
 az containerapp create -n ca-taxlens-api -g $RG --environment $ENV \
   --image $IMAGE --user-assigned $ID_RES \
   --ingress external --target-port 8000 \
-  --cpu 1 --memory 2Gi --min-replicas 0 --max-replicas 2 \
-  --secrets "${SECRETS[@]}" --env-vars "${ENVVARS[@]}"
+  --cpu 1 --memory 2Gi --min-replicas 0 --max-replicas 1 \
+  --secrets "${SECRETS[@]}" --env-vars "${ENVVARS[@]}" TRUSTED_PROXY_HOPS=1   # rate limits, docs/07 § 7.4
 # If the GHCR package is private add:
 #   --registry-server ghcr.io --registry-username <user> --registry-password <PAT with read:packages>
 
@@ -273,7 +273,8 @@ GitHub repository settings (step by step, with checks: [runbook](runbook.md) § 
 ## 8.4 Pipeline: `.github/workflows/ci.yml`
 
 The listing below is the target. The workflow in the repo runs `lint-test`, `gitleaks`, `cosmos`
-(the repository contract tests on the emulator), `eval` and `docker-image` on every PR, then
+(the repository contract tests on the emulator), `dependency-audit` (§ 8.7), `eval` and
+`docker-image` on every PR, then
 `build → deploy → smoke`. Where it differs from the outline:
 
 - A small `eval-keys` job checks the three secrets first. While any is missing (the keys are
@@ -522,3 +523,18 @@ Two settings it depends on:
   Either store a fine-grained token (this repository; *Contents* and *Pull requests*: read and
   write) as the secret `BASELINE_PR_TOKEN`, which the workflow then uses to open the PR, or
   close and reopen the PR by hand to start CI.
+
+## 8.7 Dependencies: `pip-audit` and Dependabot
+
+- The `dependency-audit` job exports the runtime packages from `uv.lock` and runs `pip-audit` on
+  them. Findings are a warning and a table in the job summary, never a failure: an advisory
+  published today shouldn't block an unrelated PR. Once the list stays empty, make it blocking.
+- `.github/dependabot.yml` opens PRs every Monday for `uv` (`pyproject.toml` + `uv.lock`) and for
+  GitHub Actions. Minor and patch updates are grouped into one PR each, because every PR costs an
+  eval run. Security updates also need *Settings → Code security → Dependabot security updates*.
+- **Dependabot runs don't see the Actions secrets.** Add `PINECONE_API_KEY`, `GOOGLE_API_KEY` and
+  `GROQ_API_KEY` under *Settings → Secrets and variables → Dependabot* as well; until then `eval`
+  is skipped on its PRs (and `eval-keys` fails with `EVAL_REQUIRED=true`). Merge only the ones
+  whose `eval` check passed.
+- When a PR changes a version range in `pyproject.toml`, `test_workflows.py` fails until
+  `requirements.txt` says the same.

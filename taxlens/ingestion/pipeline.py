@@ -145,7 +145,7 @@ def ingest_document(
     ``source`` is the document's sources.yaml entry, for the public corpus. ``pdf_path`` is a
     local copy of the file (the worker's blob download); without it ``blob_path`` must be a local
     path. The document ends ``indexed``, ``needs_ocr`` (a scanned PDF, skipped until OCR exists)
-    or ``failed``.
+    or ``failed`` (the exception is re-raised; an ``UnreadablePdfError`` isn't worth a retry).
     """
     doc = repo.get_document(workspace_id, document_id)
     if doc is None:
@@ -154,7 +154,7 @@ def ingest_document(
         return 0
     repo.update_document(workspace_id, document_id, status="processing", error=None)
     try:
-        pages = load_pdf(pdf_path or local_path(doc))
+        pages = load_pdf(pdf_path or local_path(doc), max_pages=settings.max_pdf_pages)
         if needs_ocr(pages):
             repo.update_document(
                 workspace_id, document_id, status="needs_ocr", chunk_count=0, suspicious_chunks=0

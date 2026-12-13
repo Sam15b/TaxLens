@@ -11,7 +11,7 @@ refused as a prompt injection (400).
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Security
+from fastapi import APIRouter, Depends, Request, Security
 
 from taxlens.agent.graph import review_document
 from taxlens.agent.nodes.guards import INJECTION_REASON
@@ -25,6 +25,7 @@ from taxlens.api.deps import (
 )
 from taxlens.api.errors import ApiError
 from taxlens.api.middleware import current_request_id
+from taxlens.api.ratelimit import limiter, per_minute
 from taxlens.api.schemas import (
     CitationOut,
     ErrorResponse,
@@ -32,6 +33,7 @@ from taxlens.api.schemas import (
     ReviewRequest,
     ReviewResponse,
 )
+from taxlens.config import settings
 from taxlens.llm.providers import model_name
 from taxlens.observability.tracing import current_trace_id, request_span
 from taxlens.security.audit import AuditRecord, request_hash
@@ -50,10 +52,13 @@ router = APIRouter(tags=["review"])
         404: {"model": ErrorResponse, "description": "No such document in this workspace"},
         409: {"model": ErrorResponse, "description": "The document is not indexed (yet)"},
         422: {"model": ErrorResponse, "description": "Validation error"},
+        429: {"model": ErrorResponse, "description": "Over the rate limit; see `Retry-After`"},
         503: {"model": ErrorResponse, "description": "No LLM provider available"},
     },
 )
+@limiter.limit(lambda: per_minute(settings.rate_limit_review))
 def review(
+    request: Request,
     req: ReviewRequest,
     audit: Annotated[AuditRecord, Depends(audit_event("review"))],
     user: Annotated[CurrentUser, Security(get_current_user, scopes=["review"])],

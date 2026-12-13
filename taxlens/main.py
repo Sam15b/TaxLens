@@ -7,7 +7,8 @@ from fastapi import FastAPI
 
 from taxlens import __version__
 from taxlens.api.errors import install_error_handlers
-from taxlens.api.middleware import RequestIdMiddleware
+from taxlens.api.middleware import BodySizeLimitMiddleware, RequestIdMiddleware
+from taxlens.api.ratelimit import install_rate_limits
 from taxlens.api.routes import admin, ask, auth, health, ingest, redact, review
 from taxlens.logging_config import configure_logging
 from taxlens.observability.tracing import setup_tracing
@@ -24,8 +25,10 @@ def create_app() -> FastAPI:
             "Cited answers, document review and PII masking."
         ),
     )
-    app.add_middleware(RequestIdMiddleware)
+    app.add_middleware(BodySizeLimitMiddleware)
+    app.add_middleware(RequestIdMiddleware)  # added last, so outermost: the 413 has an id too
     install_error_handlers(app)
+    install_rate_limits(app)
     app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(ask.router)

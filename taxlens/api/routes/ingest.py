@@ -5,10 +5,14 @@ Every route here needs the ``ingest`` scope and an ``X-Workspace-Id`` the caller
 and only ever touches that workspace: a document of another workspace is a plain 404, so the
 answer doesn't reveal that it exists.
 
-``POST /ingest`` checks size and magic bytes, derives the document id from the workspace and the
-file's sha256 (so a re-upload is a point read, and a duplicate), uploads the file to
-``workspaces/{ws}/{doc_id}.pdf``, creates the document as ``queued`` and enqueues
-``{workspace_id, document_id}`` for the worker. Indexing (and PII masking) happens there.
+``POST /ingest`` checks size, magic bytes and the length of the file name (which is used for
+nothing else: not stored, not logged, never part of a path), derives the document id from the
+workspace and the file's sha256 (so a re-upload is a point read, and a duplicate), uploads the file
+to ``workspaces/{ws}/{doc_id}.pdf``, creates the document as ``queued`` and enqueues
+``{workspace_id, document_id}`` for the worker. Indexing (and PII masking) happens there, and so
+does opening the PDF: a hostile file meets the parser in the worker, never in the API. A
+password-protected or overlong PDF is accepted here and ends ``failed``, with the reason in
+``error``.
 """
 
 import hashlib
@@ -41,6 +45,7 @@ from taxlens.storage.queue import IngestQueue
 log = logging.getLogger(__name__)
 
 PDF_MAGIC = b"%PDF-"
+MAX_FILENAME = 255  # what file systems allow; a longer one is an attack or a broken client
 NOT_QUEUED = "The document could not be queued for indexing; upload it again"
 
 router = APIRouter(tags=["documents"])
@@ -60,6 +65,11 @@ def read_upload(file: BinaryIO, max_bytes: int) -> bytes:
     return data
 
 
+def check_filename(name: str | None) -> None:
+    if len(name or "") > MAX_FILENAME:
+        raise ApiError(400, "bad_request", f"File name longer than {MAX_FILENAME} characters")
+
+
 def check_pdf(data: bytes) -> None:
     if not data:
         raise ApiError(400, "empty_file", "The uploaded file is empty")
@@ -72,7 +82,10 @@ def check_pdf(data: bytes) -> None:
     status_code=202,
     response_model=IngestResponse,
     responses={
-        400: {"model": ErrorResponse, "description": "Empty file, or a client document for public"},
+        400: {
+            "model": ErrorResponse,
+            "description": "Empty file, bad name, or client document for public",
+        },
         401: {"model": ErrorResponse, "description": "Missing, invalid or expired token"},
         403: {"model": ErrorResponse, "description": "No `ingest` scope, or not a member"},
         413: {"model": ErrorResponse, "description": "Larger than `MAX_UPLOAD_MB`"},
@@ -101,6 +114,7 @@ def ingest(
             raise ApiError(403, "insufficient_scope", "Adding to the public corpus needs `admin`")
         if doc_type == "client_doc":
             raise ApiError(400, "bad_request", "Client documents don't belong in the public corpus")
+    check_filename(file.filename)
     data = read_upload(file.file, settings.max_upload_mb * 1024 * 1024)
     check_pdf(data)
 

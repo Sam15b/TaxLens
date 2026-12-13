@@ -12,6 +12,7 @@ uvicorn[standard]>=0.54,<1
 pydantic-settings>=2.16,<3
 python-multipart>=0.0.33          # file uploads for /ingest and /review
 httpx>=0.28,<1
+slowapi>=0.1.9,<0.2               # rate limits
 pyyaml>=6.0,<7
 
 # ── App data: SQLite (local / CI) + Azure Cosmos DB (cloud, free tier) ─

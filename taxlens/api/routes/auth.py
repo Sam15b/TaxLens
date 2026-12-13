@@ -6,15 +6,19 @@ for one hash check, so neither the body nor the timing tells which accounts exis
 
 Every attempt is audited under ``_system``: ``login`` with the user id, or ``login_failed`` (with
 the user id when the email belongs to an account, so repeated failures on one account show up).
+
+Limited to ``RATE_LIMIT_LOGIN`` attempts a minute per client address, right or wrong, checked
+before the argon2 hash: guessing is slow, and a flood doesn't cost CPU.
 """
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.security import OAuth2PasswordRequestForm
 
 from taxlens.api.deps import audit_event, get_repository
 from taxlens.api.errors import ApiError
+from taxlens.api.ratelimit import limiter, per_minute
 from taxlens.api.schemas import ErrorResponse, TokenResponse
 from taxlens.config import settings
 from taxlens.security.audit import AuditRecord
@@ -29,9 +33,14 @@ INVALID_GRANT = "Incorrect email or password"
 @router.post(
     "/auth/token",
     response_model=TokenResponse,
-    responses={400: {"model": ErrorResponse, "description": "Wrong credentials"}},
+    responses={
+        400: {"model": ErrorResponse, "description": "Wrong credentials"},
+        429: {"model": ErrorResponse, "description": "Over the rate limit; see `Retry-After`"},
+    },
 )
+@limiter.limit(lambda: per_minute(settings.rate_limit_login))
 def login(
+    request: Request,
     audit: Annotated[AuditRecord, Depends(audit_event("login", failure_action="login_failed"))],
     form: Annotated[OAuth2PasswordRequestForm, Depends()],
     repo: Annotated[Repository, Depends(get_repository)],

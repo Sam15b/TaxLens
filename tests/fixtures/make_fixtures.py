@@ -252,12 +252,30 @@ def make_tds_certificate(path: Path) -> None:
     doc.save(path, garbage=4, deflate=True, no_new_id=True)
 
 
+# Needs a password to open (the same bytes can't be rebuilt: encryption salts are random).
+ENCRYPTED_PASSWORD = "sample-password"  # noqa: S105 - of a synthetic fixture
+
+
+def make_encrypted(path: Path) -> None:
+    doc = pymupdf.open()
+    _page(doc, "SYNTHETIC CONSULTANTS LLP", INJECTION_PAGES[0], 1, 1)
+    doc.save(
+        path,
+        encryption=pymupdf.PDF_ENCRYPT_AES_256,
+        owner_pw=ENCRYPTED_PASSWORD,
+        user_pw=ENCRYPTED_PASSWORD,
+        deflate=True,
+    )
+
+
 if __name__ == "__main__":
     make_circular(HERE / "sample_circular.pdf")
     make_notification(HERE / "sample_notification.pdf")
     make_act(HERE / "sample_act.pdf")
     make_injection(HERE / "sample_injection.pdf")
     make_tds_certificate(HERE / "sample_tds_certificate.pdf")
-    for name in ("circular", "notification", "act", "injection", "tds_certificate"):
+    if not (HERE / "sample_encrypted.pdf").is_file():
+        make_encrypted(HERE / "sample_encrypted.pdf")
+    for name in ("circular", "notification", "act", "injection", "tds_certificate", "encrypted"):
         name = f"sample_{name}.pdf"
         print(f"wrote {name} ({(HERE / name).stat().st_size:,} bytes)")

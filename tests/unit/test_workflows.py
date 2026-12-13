@@ -7,6 +7,7 @@ quota or production data when it goes wrong (docs/08-deployment-cicd.md § 8.4-8
 import os
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -138,6 +139,35 @@ def test_the_pr_comment_is_edited_not_repeated(ci: dict[str, Any]) -> None:
     assert marker in step_running(job, "GITHUB_STEP_SUMMARY")["run"]
     comment = step_running(job, "issues/comments/")["run"]
     assert marker in comment and "github-actions[bot]" in comment and "PATCH" in comment
+
+
+def test_the_dependency_audit_warns_but_never_blocks(ci: dict[str, Any]) -> None:
+    step = step_running(ci["jobs"]["dependency-audit"], "pip-audit")
+    assert "::warning::" in step["run"] and "exit 1" not in step["run"]
+    assert "dependency-audit" not in ci["jobs"]["build"]["needs"]
+
+
+def test_dependabot_covers_python_and_actions_weekly() -> None:
+    config = yaml.safe_load((WORKFLOWS.parent / "dependabot.yml").read_text(encoding="utf-8"))
+    updates = {u["package-ecosystem"]: u for u in config["updates"]}
+    assert set(updates) == {"uv", "github-actions"}
+    for update in updates.values():
+        assert update["schedule"]["interval"] == "weekly"
+        assert update["groups"]  # one PR, not one per package: each costs an eval run
+
+
+def test_requirements_txt_lists_what_pyproject_does() -> None:
+    """Dependabot edits pyproject.toml and uv.lock only, so requirements.txt would drift."""
+    root = WORKFLOWS.parents[1]
+
+    def listed(name: str) -> set[str]:
+        lines = (root / name).read_text(encoding="utf-8").splitlines()
+        wanted = (line.split(" #")[0].strip() for line in lines)
+        return {line for line in wanted if line and not line.startswith(("#", "-r"))}
+
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    assert listed("requirements.txt") == set(pyproject["project"]["dependencies"])
+    assert listed("requirements-dev.txt") == set(pyproject["dependency-groups"]["dev"])
 
 
 @pytest.fixture(scope="module")

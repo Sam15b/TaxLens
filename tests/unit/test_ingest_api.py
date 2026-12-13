@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 import pytest
 from fastapi import FastAPI
@@ -122,6 +122,49 @@ def test_anything_but_a_pdf_is_415(
     r = upload(client, data, name="looks-like.pdf")
     assert r.status_code == 415
     assert r.json()["error"]["code"] == "unsupported_media_type"
+    assert api_blobs.blobs == {}
+
+
+def test_a_huge_upload_is_refused_before_it_is_read_or_authenticated(
+    api_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FastAPI parses the body before the auth dependencies run, so the limit can't wait."""
+    monkeypatch.setattr(settings, "max_upload_mb", 1)
+
+    def chunks() -> Iterator[bytes]:  # chunked: no Content-Length to go by
+        yield b'--b\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n\r\n'
+        for _ in range(50):
+            yield b"0" * (1024 * 1024)
+
+    form = {"Content-Type": "multipart/form-data; boundary=b", "X-Request-Id": "big"}
+    client = TestClient(api_app)
+    streamed = client.post("/ingest", content=chunks(), headers=form)
+    declared = client.post("/ingest", content=b"0" * (3 * 1024 * 1024), headers=form)
+
+    for r in (streamed, declared):
+        assert r.status_code == 413
+        assert r.json()["error"] == {
+            "code": "payload_too_large",
+            "message": "Request body too large",
+            "request_id": "big",
+        }
+
+
+@pytest.mark.parametrize("name", ["../../public/ita-2025.pdf", "C:\\temp\\x.pdf", "a\u202efdp.exe"])
+def test_the_file_name_never_reaches_a_path_or_the_repository(
+    client: TestClient, api_repo: SqliteRepository, api_blobs: FakeBlobStore, name: str
+) -> None:
+    doc_id = upload(client, name=name).json()["document_id"]
+    assert list(api_blobs.blobs) == [f"workspaces/ws-a/{doc_id}.pdf"]
+    doc = api_repo.get_document("ws-a", doc_id)
+    assert doc is not None and name not in doc.model_dump_json() and doc.title is None
+
+
+def test_an_overlong_file_name_is_400(client: TestClient, api_blobs: FakeBlobStore) -> None:
+    assert upload(client, name="a" * 251 + ".pdf").status_code == 202
+    api_blobs.blobs.clear()
+    r = upload(client, PDF + b"2", name="a" * 252 + ".pdf")
+    assert r.status_code == 400 and r.json()["error"]["code"] == "bad_request"
     assert api_blobs.blobs == {}
 
 
