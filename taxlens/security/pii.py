@@ -12,13 +12,13 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
-from functools import lru_cache
 from typing import Literal
 
 from presidio_analyzer import AnalyzerEngine, RecognizerRegistry
 from presidio_analyzer.nlp_engine import NerModelConfiguration, SpacyNlpEngine
 from presidio_analyzer.predefined_recognizers import SpacyRecognizer
 
+from taxlens.once import load_once
 from taxlens.security.recognizers import SAKA_DATE, TAX_TERMS, custom_recognizers
 
 # At DEBUG, Presidio logs the words around each match: the PII itself.
@@ -144,7 +144,7 @@ class PIIMasker:
         return _PLACEHOLDER.sub(lambda m: mapping.get(m[0], m[0]), text)
 
 
-@lru_cache
+@load_once
 def get_masker() -> PIIMasker:
     """The shared masker: the spaCy model is loaded once, on first use."""
     return PIIMasker()

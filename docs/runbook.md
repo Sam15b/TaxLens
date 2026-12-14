@@ -295,4 +295,4 @@ Filled in from the first real run (issue #29).
 | CI `deploy` job (both `az ... update` calls to an active revision) | _not measured yet_ |
 | CI `smoke` job: first `/ready` (cold start + model load) | _not measured yet_ |
 | Indexer execution for one Act PDF (start to `Succeeded`) | _not measured yet_ |
-| Image size on GHCR | _not measured yet_ (CI's docker-image job prints the local size) |
+| Image size on GHCR (compressed) | 1,245 MB on 2026-12-13; 917 MB for the day-24 image (measured in CI, docs/08 § 8.8) |

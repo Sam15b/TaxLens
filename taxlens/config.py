@@ -17,6 +17,7 @@ class Settings(BaseSettings):
 
     app_env: Literal["local", "ci", "prod"] = "local"
     log_level: str = "INFO"
+    warm_up: bool = False  # load the models when the API starts; the Docker image turns it on
 
     # ── LLM (free tiers: Gemini API, Groq; Ollama is local) ──────────
     llm_provider: Provider = "gemini"

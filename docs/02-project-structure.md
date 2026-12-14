@@ -25,6 +25,8 @@ TaxLens/
 │   ├── __init__.py
 │   ├── config.py               # pydantic-settings Settings; the ONLY place env vars are read
 │   ├── main.py                 # FastAPI app factory, router registration, tracing setup
+│   ├── warmup.py               # loads the models in the background when the API starts (WARM_UP)
+│   ├── once.py                 # load_once: a lazy singleton that concurrent callers load only once
 │   ├── logging_config.py       # structured logging (never logs raw request text)
 │   │
 │   ├── api/                    # HTTP layer only: validation, auth, mapping to services

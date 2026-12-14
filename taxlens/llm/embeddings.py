@@ -11,17 +11,17 @@ and the local hybrid store used by the experiments encode text the same way.
 
 import math
 from collections.abc import Iterable, Sequence
-from functools import lru_cache
 from typing import Any
 
 from fastembed import SparseTextEmbedding, TextEmbedding
 
 from taxlens.config import settings
+from taxlens.once import load_once
 
 BATCH_SIZE = 8  # as fast as 32 on a CPU, with 460 MB less at the peak
 
 
-@lru_cache
+@load_once
 def get_embedder() -> TextEmbedding:
     """The dense model, loaded once per process (downloaded to ``FASTEMBED_CACHE_PATH``)."""
     return TextEmbedding(
@@ -60,7 +60,7 @@ SPARSE_BATCH = 1
 Sparse = dict[str, list[Any]]  # {"indices": [...], "values": [...]}, as Pinecone takes it
 
 
-@lru_cache
+@load_once
 def get_sparse_embedder() -> SparseTextEmbedding:
     """The SPLADE model, loaded once per process (downloaded to ``FASTEMBED_CACHE_PATH``)."""
     return SparseTextEmbedding(
