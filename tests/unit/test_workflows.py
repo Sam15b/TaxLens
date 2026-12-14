@@ -222,3 +222,12 @@ def test_every_namespace_prefix_is_one_cleanup_accepts(name: str) -> None:
             )
             assert "${{" not in rendered
             assert check_prefix(rendered) == rendered
+
+
+def test_the_spacy_model_metadata_matches_its_wheel() -> None:
+    """Without it (or with another version) uv downloads the wheel to lock anything, which is a 401
+    inside Dependabot: every Python update failed until day 24."""
+    pyproject = tomllib.loads((WORKFLOWS.parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
+    [url] = [d for d in pyproject["project"]["dependencies"] if d.startswith("en_core_web_sm")]
+    [meta] = pyproject["tool"]["uv"]["dependency-metadata"]
+    assert meta["name"] == "en-core-web-sm" and f"en_core_web_sm-{meta['version']}-" in url
