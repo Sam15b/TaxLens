@@ -1,5 +1,6 @@
 """Error responses in the shared envelope: ``{"error": {"code", "message", "request_id"}}``."""
 
+import logging
 from collections.abc import Mapping
 
 from fastapi import FastAPI, Request
@@ -9,6 +10,12 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from taxlens.api.schemas import ErrorBody, ErrorResponse
 from taxlens.llm.providers import ProviderUnavailableError
+from taxlens.retrieval.base import VectorStoreUnavailableError
+
+log = logging.getLogger(__name__)
+
+RETRY_AFTER = {"Retry-After": "30"}  # an outage or a free-tier minute quota: worth another try
+INTERNAL = "Something went wrong on our side. Quote the request_id if you report it"
 
 _CODES = {
     400: "bad_request",
@@ -53,7 +60,22 @@ def error_response(
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ProviderUnavailableError)
     async def _llm_unavailable(request: Request, exc: ProviderUnavailableError) -> JSONResponse:
-        return error_response(503, "llm_unavailable", str(exc), request)
+        return error_response(503, "llm_unavailable", str(exc), request, RETRY_AFTER)
+
+    @app.exception_handler(VectorStoreUnavailableError)
+    async def _search_unavailable(
+        request: Request, exc: VectorStoreUnavailableError
+    ) -> JSONResponse:
+        return error_response(503, "search_unavailable", str(exc), request, RETRY_AFTER)
+
+    @app.exception_handler(Exception)
+    async def _unexpected(request: Request, exc: Exception) -> JSONResponse:
+        # Starlette runs this one outside every middleware, so the header is set here, and then
+        # re-raises: the server logs the traceback. This line ties it to the id the caller has.
+        request_id = getattr(request.state, "request_id", None)
+        log.error("request %s failed: %s", request_id, type(exc).__name__)
+        headers = {"X-Request-Id": request_id} if request_id else None
+        return error_response(500, "internal_error", INTERNAL, request, headers)
 
     @app.exception_handler(RequestValidationError)
     async def _invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:

@@ -6,17 +6,46 @@ A provider whose key is missing is skipped, so with only a Groq key the fallback
 See docs/01-architecture.md § 1.3 A.
 """
 
+import logging
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.runnables import Runnable
+from langchain_core.runnables import Runnable, RunnableConfig
 from pydantic import SecretStr
 
 from taxlens.config import Provider, settings
 
+log = logging.getLogger(__name__)
+
+CALL_FAILED = "The language model is unavailable right now; try again in a moment"
+
 
 class ProviderUnavailableError(RuntimeError):
     """No configured LLM provider can be built (missing keys or packages)."""
+
+
+class ProviderCallError(ProviderUnavailableError):
+    """Every configured provider failed this call (429, 5xx, timeout, unusable output). The message
+    is safe to show: the provider's own, which names the project and organisation, goes to the log
+    and stays on ``__cause__``."""
+
+
+class _Translated(Runnable[Any, Any]):
+    """The model chain, with whatever it raises once the last provider has failed turned into a
+    ``ProviderCallError``. Each SDK has its own exception types; callers need to know just one."""
+
+    def __init__(self, inner: Runnable[Any, Any]) -> None:
+        self.inner = inner
+
+    def invoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
+        try:
+            return self.inner.invoke(input, config, **kwargs)
+        except Exception as exc:
+            # An unusable reply (pydantic and LangChain parser errors are ValueErrors) quotes the
+            # model's output, which may repeat the user's text: log its type only.
+            detail = "unusable output" if isinstance(exc, ValueError) else str(exc)[:300]
+            log.warning("every LLM provider failed: %s: %s", type(exc).__name__, detail)
+            raise ProviderCallError(CALL_FAILED) from exc
 
 
 def _key(provider: Provider) -> str | None:
@@ -72,16 +101,17 @@ def _configured() -> tuple[tuple[Provider, str], tuple[Provider, str] | None]:
 
 
 def get_chat_model() -> Runnable[Any, Any]:
-    """The answer model, with the fallback tried when the primary raises (429, timeout, ...)."""
+    """The answer model, with the fallback tried when the primary raises (429, timeout, ...).
+    ``invoke`` raises ``ProviderCallError`` when that fails too."""
     first, *rest = _candidates(*_configured())
-    return first.with_fallbacks(rest) if rest else first
+    return _Translated(first.with_fallbacks(rest) if rest else first)
 
 
 def get_structured_model(schema: type) -> Runnable[Any, Any]:
     """Like ``get_chat_model`` but returning ``schema`` instances. Structured output is applied to
     each provider before the fallback is chained (a fallback wrapper can't do it afterwards)."""
     first, *rest = (m.with_structured_output(schema) for m in _candidates(*_configured()))
-    return first.with_fallbacks(rest) if rest else first
+    return _Translated(first.with_fallbacks(rest) if rest else first)
 
 
 def get_judge_model() -> BaseChatModel:

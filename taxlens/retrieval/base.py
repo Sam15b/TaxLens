@@ -11,6 +11,11 @@ from datetime import date
 from typing import Any, Protocol
 
 
+class VectorStoreUnavailableError(RuntimeError):
+    """The vector store didn't answer. The message is safe to show; the backend's own error is on
+    ``__cause__``."""
+
+
 def chunk_id(document_id: str, chunk_no: int) -> str:
     """``{document_id}#{chunk_no:05d}``: a document's chunks share an id prefix, so they can be
     listed and deleted together."""
