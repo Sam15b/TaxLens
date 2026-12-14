@@ -809,6 +809,15 @@ set is refused or neutralised; `docker compose up` gives a working stack.
 > used. CI runs `pip-audit` (warning only) and Dependabot opens weekly PRs. Still to do (#29): the
 > demo PR with a red `eval` check and its screenshot (runbook § 5.4), the Dependabot secrets, and
 > checking the client address in the first real deployment.
+>
+> **Progress (2026-12-14):** Sprint 4 day 24 is done, and with it Sprint 4's code
+> ([retro](retros/sprint-4.md)). Using the API against failing providers and the image under its
+> replica's limits found four bugs: provider and Pinecone outages were bare 500s (#40), the indexer
+> ran out of memory and lost long jobs to a second execution (#41), `/review` right after `indexed`
+> returned an empty 200 (#42) and Dependabot's Python updates all failed (#43). The image went from
+> 1,245 to 917 MB to pull, and the API warms its models up at startup (docs/08 § 8.8). Still to do
+> (#29): the live deployment, the Sprint 4 demo video and `docs/img/architecture.png`; the README
+> has the diagram as Mermaid.
 
 - [x] `infra/deploy.sh`, part 1: RG, Storage (container + 2 queues), Event Grid subscription,
       Cosmos DB (free tier, containers, data-plane RBAC), Key Vault, managed identity (written and
@@ -827,6 +836,7 @@ set is refused or neutralised; `docker compose up` gives a working stack.
       and the edited PR comment are built; `baseline.json` comes from the first
       `update-baseline` run)
 - [x] Rate limits, upload checks, `pip-audit` + Dependabot (day 23)
+- [x] Fixes from using the app (#40–#43), smaller image, warm-up, Sprint 4 retro (day 24)
 - [ ] A demo PR that the gate blocks (`k=1`), linked from the README (proven offline; the live PR
       needs the API keys, runbook § 5.4)
 - [x] Smoke test after deploy (`/ready`, `/health`, one `/ask`) (written and tested against a
