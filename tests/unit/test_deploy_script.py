@@ -506,7 +506,7 @@ def test_indexer_job_is_started_by_the_ingest_queue(provisioned: Provisioned) ->
     ]
     assert flag(job, "--scale-rule-auth") == "connection=storage-conn"
     assert (flag(job, "--min-executions"), flag(job, "--max-executions")) == ("0", "2")
-    assert flag(job, "--replica-timeout") == "3600"
+    assert flag(job, "--replica-timeout") == "14400"  # the 1961 Act takes over an hour
     assert flag(job, "--replica-retry-limit") == "0"  # the queue retries, not the job
 
 
@@ -525,6 +525,7 @@ def test_indexer_job_runs_the_worker_once_with_the_identity(provisioned: Provisi
     env = env_vars(job)
     assert env["PINECONE_API_KEY"] == "secretref:pinecone-api-key"
     assert env["JWT_SECRET"] == "secretref:jwt-secret"
+    assert env["EMBEDDING_THREADS"] == flag(job, "--cpu")  # ONNX would count the host's cores
     # No LLM keys, and no connection string for the worker: blob, queue and Cosmos use the identity.
     assert not {"GOOGLE_API_KEY", "GROQ_API_KEY", "LANGSMITH_API_KEY"} & env.keys()
     assert "secretref:storage-conn" not in env.values()

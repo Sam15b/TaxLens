@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from uuid import uuid4
 
 import pytest
+from azure.core.exceptions import HttpResponseError
 from pydantic import SecretStr
 
 from taxlens.config import settings
@@ -54,6 +55,21 @@ def test_a_failed_message_comes_back_with_a_higher_dequeue_count(
     time.sleep(1.5)  # not deleted: it becomes visible again
     [again] = queue.receive(max_messages=1, visibility_timeout=30)
     assert again.id == first.id and again.dequeue_count == 2
+
+
+def test_a_renewed_message_stays_hidden_and_keeps_its_content(queue: AzureIngestQueue) -> None:
+    queue.enqueue({"workspace_id": "ws-a", "document_id": "doc-1"})
+    [msg] = queue.receive(max_messages=1, visibility_timeout=2)
+
+    renewed = queue.renew(msg, 30)
+
+    time.sleep(2.5)  # past the first timeout
+    assert queue.receive(max_messages=1, visibility_timeout=30) == []
+    with pytest.raises(HttpResponseError):  # the first receipt is dead: only the new one deletes
+        queue.delete(msg)
+    queue.renew(renewed, 0)  # visible again at once
+    [again] = queue.receive(max_messages=1, visibility_timeout=30)
+    assert json.loads(again.content) == {"workspace_id": "ws-a", "document_id": "doc-1"}
 
 
 def test_to_poison_moves_the_message(queue: AzureIngestQueue) -> None:

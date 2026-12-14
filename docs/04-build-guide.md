@@ -700,7 +700,7 @@ def parse_message(raw: str) -> tuple[str, str]:
 
 def process_batch() -> int:
     handled = 0
-    for msg in queue.receive(max_messages=8, visibility_timeout=900):
+    for msg in queue.receive(max_messages=1, visibility_timeout=900):   # renewed while it runs (_Lease)
         try:
             if msg.dequeue_count > MAX_DEQUEUE:
                 queue.to_poison(msg)

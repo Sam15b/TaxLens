@@ -8,6 +8,8 @@ and runs ``ingest_document`` on it (docs/01-architecture.md § 1.3 C):
 - Two message shapes: the API's ``{"workspace_id", "document_id"}`` JSON, and a Base64-encoded
   Event Grid ``BlobCreated`` event for a file bulk-loaded under ``public/`` (it registers the
   document in the ``public`` workspace first, with its ``data/sources.yaml`` entry).
+- Jobs are taken one at a time, and the message is renewed while its document is being indexed, so
+  a document that takes hours is never handed to a second execution.
 - A job that fails stays on the queue and comes back after the visibility timeout. Once it has
   been received more than ``MAX_DEQUEUE`` times it goes to the poison queue and its document is
   marked ``failed``. A message that can't be read at all goes there at once.
@@ -27,6 +29,7 @@ import hashlib
 import json
 import logging
 import signal
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -46,7 +49,7 @@ from taxlens.storage.queue import IngestQueue, QueueMessage
 log = logging.getLogger(__name__)
 
 MAX_DEQUEUE = 5
-BATCH_SIZE = 8  # messages per receive; the service allows up to 32
+RENEWALS_PER_TIMEOUT = 3  # so two renewals in a row can fail before the message reappears
 IDLE_SECONDS = 5.0
 
 
@@ -99,6 +102,36 @@ def public_source(blob_name: str) -> dict[str, Any]:
     return source
 
 
+class _Lease:
+    """Keeps a received message hidden while its job runs: a thread renews it, so the visibility
+    timeout only has to outlast a crash, not the longest document.
+
+        with _Lease(queue, msg, 900) as lease:
+            ...work...
+        queue.delete(lease.msg)    # the renewed message: the old pop receipt no longer works
+    """
+
+    def __init__(self, queue: IngestQueue, msg: QueueMessage, visibility_timeout: int) -> None:
+        self.queue, self.msg, self.visibility_timeout = queue, msg, visibility_timeout
+        self._done = threading.Event()
+        self._thread = threading.Thread(target=self._renew, name="lease", daemon=True)
+
+    def _renew(self) -> None:
+        while not self._done.wait(self.visibility_timeout / RENEWALS_PER_TIMEOUT):
+            try:
+                self.msg = self.queue.renew(self.msg, self.visibility_timeout)
+            except Exception as exc:  # a blip: the next renewal is still in time
+                log.warning("could not renew message %s: %s", self.msg.id, type(exc).__name__)
+
+    def __enter__(self) -> _Lease:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._done.set()
+        self._thread.join()
+
+
 class Indexer:
     def __init__(
         self,
@@ -131,9 +164,10 @@ class Indexer:
 
     # ── the loop ────────────────────────────────────────────────────────────
 
-    def process_batch(self) -> int:
-        """Receive one batch and handle every message; returns how many were received."""
-        messages = self.queue.receive(BATCH_SIZE, self.visibility_timeout)
+    def process_next(self) -> int:
+        """Receive one message and handle it; returns how many were received (0 or 1). Only one: a
+        message waiting behind a big document would become visible again before its turn."""
+        messages = self.queue.receive(1, self.visibility_timeout)
         for msg in messages:
             self.handle(msg)
         return len(messages)
@@ -142,12 +176,14 @@ class Indexer:
         if msg.dequeue_count > self.max_dequeue:
             self.give_up(msg)
             return
+        lease = _Lease(self.queue, msg, self.visibility_timeout)
         try:
-            job = self.job_for(msg.content)
-            self.index(job, attempt=msg.dequeue_count)
+            with lease:
+                job = self.job_for(msg.content)
+                self.index(job, attempt=msg.dequeue_count)
         except BadMessage as exc:
             log.error("message %s can't be processed (%s): moved to the poison queue", msg.id, exc)
-            self.queue.to_poison(msg)
+            self.queue.to_poison(lease.msg)
             return
         except UnreadablePdfError as exc:
             # The document is marked failed with the reason: its uploader can act on it, and
@@ -159,7 +195,7 @@ class Indexer:
                 "message %s failed (attempt %d of %d)", msg.id, msg.dequeue_count, self.max_dequeue
             )
             return
-        self.queue.delete(msg)
+        self.queue.delete(lease.msg)
 
     def give_up(self, msg: QueueMessage) -> None:
         """Too many attempts: mark the document failed, keeping the last error, and park the
@@ -251,7 +287,7 @@ class Indexer:
         """``--once``: until a receive comes back empty. Failed messages are hidden for the
         visibility timeout, so they don't keep this going."""
         total = 0
-        while received := self.process_batch():
+        while received := self.process_next():
             total += received
         return total
 
@@ -259,7 +295,7 @@ class Indexer:
         """``--loop``: poll, sleeping ``IDLE_SECONDS`` when the queue is empty."""
         while not stop.requested:
             try:
-                received = self.process_batch()
+                received = self.process_next()
             except Exception:  # the queue or the repository is unreachable: try again later
                 log.exception("receiving from the ingest queue failed")
                 received = 0
@@ -276,13 +312,13 @@ def _sha256(path: Path) -> str:
 
 
 class _Stop:
-    """Set by SIGTERM/SIGINT: the current batch finishes, then the loop ends."""
+    """Set by SIGTERM/SIGINT: the current job finishes, then the loop ends."""
 
     def __init__(self) -> None:
         self.requested = False
 
     def __call__(self, signum: int, frame: Any) -> None:
-        log.info("signal %d: stopping after this batch", signum)
+        log.info("signal %d: stopping after this job", signum)
         self.requested = True
 
     def wait(self, seconds: float) -> None:

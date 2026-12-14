@@ -18,13 +18,17 @@ from fastembed import SparseTextEmbedding, TextEmbedding
 
 from taxlens.config import settings
 
-BATCH_SIZE = 32
+BATCH_SIZE = 8  # as fast as 32 on a CPU, with 460 MB less at the peak
 
 
 @lru_cache
 def get_embedder() -> TextEmbedding:
     """The dense model, loaded once per process (downloaded to ``FASTEMBED_CACHE_PATH``)."""
-    return TextEmbedding(settings.embedding_model, cache_dir=settings.fastembed_cache_path)
+    return TextEmbedding(
+        settings.embedding_model,
+        cache_dir=settings.fastembed_cache_path,
+        threads=settings.embedding_threads,
+    )
 
 
 def _unit(vector: Iterable[float]) -> list[float]:
@@ -48,7 +52,10 @@ def embed_query(text: str) -> list[float]:
 
 # ── sparse (SPLADE): the keyword side of hybrid search ──────────────────────
 
-SPARSE_BATCH = 16
+# SPLADE scores all 30,522 vocabulary terms for every token, so memory grows with the batch: about
+# 1.0 GB in all at 1, 2.0 GB at 4, 3.4 GB at 8. One at a time is as fast on a CPU, and it is what
+# fits the 2 GiB indexer replica next to the other models.
+SPARSE_BATCH = 1
 
 Sparse = dict[str, list[Any]]  # {"indices": [...], "values": [...]}, as Pinecone takes it
 
@@ -56,7 +63,11 @@ Sparse = dict[str, list[Any]]  # {"indices": [...], "values": [...]}, as Pinecon
 @lru_cache
 def get_sparse_embedder() -> SparseTextEmbedding:
     """The SPLADE model, loaded once per process (downloaded to ``FASTEMBED_CACHE_PATH``)."""
-    return SparseTextEmbedding(settings.sparse_model, cache_dir=settings.fastembed_cache_path)
+    return SparseTextEmbedding(
+        settings.sparse_model,
+        cache_dir=settings.fastembed_cache_path,
+        threads=settings.embedding_threads,
+    )
 
 
 def embed_sparse(texts: Sequence[str]) -> list[Sparse]:

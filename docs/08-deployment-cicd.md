@@ -190,6 +190,7 @@ ENVVARS=(
   AZURE_CLIENT_ID=$ID_CLIENT
   LLM_PROVIDER=gemini
   LLM_MODEL=gemini-2.5-flash
+  EMBEDDING_THREADS=1               # = --cpu: ONNX would otherwise start one thread per host core
 )
 
 # ── API ─────────────────────────────────────────────────────────
@@ -204,7 +205,7 @@ az containerapp create -n ca-taxlens-api -g $RG --environment $ENV \
 # ── Indexer job (event-driven, KEDA azure-queue scaler) ─────────
 az containerapp job create -n caj-taxlens-indexer -g $RG --environment $ENV \
   --trigger-type Event \
-  --replica-timeout 3600 --replica-retry-limit 1 --replica-completion-count 1 --parallelism 1 \
+  --replica-timeout 14400 --replica-retry-limit 0 --replica-completion-count 1 --parallelism 1 \
   --min-executions 0 --max-executions 3 --polling-interval 30 \
   --scale-rule-name ingest-queue --scale-rule-type azure-queue \
   --scale-rule-metadata "accountName=$ST" "queueName=ingest-jobs" "queueLength=1" \

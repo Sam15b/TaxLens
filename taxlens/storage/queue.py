@@ -1,7 +1,8 @@
 """The ingest job queue (Azure Storage Queue, Azurite locally) and its poison queue.
 
 The API enqueues ``{"workspace_id": ..., "document_id": ...}`` for each upload; the worker
-(``taxlens/worker/indexer.py``) receives, processes and deletes. A message the worker fails on is
+(``taxlens/worker/indexer.py``) receives, processes and deletes, renewing the message while it
+works so that no other receiver gets it. A message the worker fails on is
 not deleted, so it becomes visible again after ``visibility_timeout`` and its ``dequeue_count``
 goes up; past ``MAX_DEQUEUE`` the worker moves it to the poison queue with ``to_poison``.
 
@@ -15,7 +16,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from typing import Any, Protocol
 
@@ -41,6 +42,11 @@ class IngestQueue(Protocol):
     def receive(self, max_messages: int, visibility_timeout: int) -> list[QueueMessage]:
         """Up to ``max_messages`` messages, each hidden from other receivers for
         ``visibility_timeout`` seconds unless deleted first."""
+        ...
+
+    def renew(self, msg: QueueMessage, visibility_timeout: int) -> QueueMessage:
+        """Hide ``msg`` for another ``visibility_timeout`` seconds from now. Returns the message to
+        use from here on: the old pop receipt stops working."""
         ...
 
     def delete(self, msg: QueueMessage) -> None: ...
@@ -98,6 +104,13 @@ class AzureIngestQueue:
             )
             for m in received  # max_messages caps the total over all pages
         ]
+
+    def renew(self, msg: QueueMessage, visibility_timeout: int) -> QueueMessage:
+        # No content: the service keeps the message's text and only moves its visibility.
+        updated = self.jobs.update_message(
+            msg.id, msg.pop_receipt, visibility_timeout=visibility_timeout
+        )
+        return replace(msg, pop_receipt=updated.pop_receipt)
 
     def delete(self, msg: QueueMessage) -> None:
         self.jobs.delete_message(msg.id, msg.pop_receipt)

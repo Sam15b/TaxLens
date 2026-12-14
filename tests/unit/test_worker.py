@@ -3,12 +3,14 @@
 import base64
 import hashlib
 import json
+import threading
 from pathlib import Path
 
 import pytest
 
 from taxlens.ingestion import pipeline
 from taxlens.storage.models import PUBLIC_WORKSPACE_ID, Document, Workspace
+from taxlens.storage.queue import QueueMessage
 from taxlens.storage.sqlite_repo import SqliteRepository
 from taxlens.worker import indexer as worker
 from taxlens.worker.indexer import BadMessage, Indexer, blob_name_from_url, parse_message
@@ -135,7 +137,7 @@ def test_a_queued_client_document_is_indexed_masked_and_the_message_deleted(
 ) -> None:
     doc = upload(repo, blobs, queue, title=f"Form 16A of {TDS_NAME}")
 
-    assert indexer.process_batch() == 1
+    assert indexer.process_next() == 1
 
     stored = repo.get_document("ws-a", doc.id)
     assert stored is not None and stored.status == "indexed" and stored.error is None
@@ -159,7 +161,7 @@ def test_any_document_in_a_client_workspace_is_masked(
     queue: FakeIngestQueue,
 ) -> None:
     upload(repo, blobs, queue, doc_type="circular")  # labelled public, still a client upload
-    indexer.process_batch()
+    indexer.process_next()
     assert TDS_PAN not in "\n".join(c.content for c in store.by_workspace["ws-a"].values())
 
 
@@ -169,12 +171,12 @@ def test_a_corrupted_pdf_is_poisoned_after_five_attempts(
     doc = upload(repo, blobs, queue, b"%PDF-1.7 this is not really a PDF")
 
     for attempt in range(1, 6):
-        indexer.process_batch()
+        indexer.process_next()
         assert queue.poison == [], f"poisoned after only {attempt} attempts"
         stored = repo.get_document("ws-a", doc.id)
         assert stored is not None and stored.status == "failed" and stored.error
         queue.expire()  # the visibility timeout runs out
-    indexer.process_batch()  # the sixth delivery: dequeue_count 6 > 5
+    indexer.process_next()  # the sixth delivery: dequeue_count 6 > 5
 
     assert queue.messages == {}
     assert [json.loads(p) for p in queue.poison] == [
@@ -202,7 +204,7 @@ def test_a_pdf_no_retry_can_read_fails_at_once(
     monkeypatch.setattr(worker.settings, "max_pdf_pages", 1)
     doc = upload(repo, blobs, queue, data)
 
-    indexer.process_batch()
+    indexer.process_next()
 
     stored = repo.get_document("ws-a", doc.id)
     assert stored is not None and stored.status == "failed"
@@ -217,7 +219,7 @@ def test_a_message_that_cannot_be_read_is_poisoned_at_once(
 ) -> None:
     queue.put("garbage")
     queue.enqueue({"document_id": 7})
-    indexer.process_batch()
+    assert indexer.drain() == 2
     assert queue.messages == {} and queue.poison == ["garbage", '{"document_id":7}']
 
 
@@ -230,7 +232,7 @@ def test_a_document_deleted_before_indexing_is_skipped(
 ) -> None:
     doc = upload(repo, blobs, queue)
     repo.delete_document("ws-a", doc.id)
-    indexer.process_batch()
+    indexer.process_next()
     assert queue.messages == {} and queue.poison == [] and store.count("ws-a") == 0
 
 
@@ -249,7 +251,7 @@ def test_a_document_deleted_while_it_is_indexed_gets_no_chunks(
         return [[1.0, 0.0] for _ in texts]
 
     monkeypatch.setattr(pipeline, "embed_texts", embed_then_delete)
-    indexer.process_batch()
+    indexer.process_next()
 
     assert store.count("ws-a") == 0
     assert queue.messages == {} and queue.poison == []
@@ -271,7 +273,7 @@ def test_a_document_deleted_during_the_upsert_has_its_chunks_removed(
         repo.delete_document("ws-a", doc.id)
 
     monkeypatch.setattr(store, "upsert", upsert_then_delete)
-    indexer.process_batch()
+    indexer.process_next()
 
     assert store.count("ws-a") == 0
 
@@ -280,11 +282,11 @@ def test_an_indexed_document_is_not_indexed_again(
     indexer: Indexer, repo: SqliteRepository, blobs: FakeBlobStore, queue: FakeIngestQueue
 ) -> None:
     doc = upload(repo, blobs, queue)
-    indexer.process_batch()
+    indexer.process_next()
     queue.enqueue({"workspace_id": "ws-a", "document_id": doc.id})  # a duplicate delivery
     blobs.blobs.clear()  # would fail if it downloaded again
 
-    indexer.process_batch()
+    indexer.process_next()
 
     assert queue.messages == {} and queue.poison == []
 
@@ -301,7 +303,7 @@ def test_a_bulk_loaded_public_blob_is_registered_and_indexed_unmasked(
     blobs.upload("public/sample-act.pdf", ACT_PDF)
     queue.put(event_grid("http://azurite:10000/devstoreaccount1/documents/public/sample-act.pdf"))
 
-    indexer.process_batch()
+    indexer.process_next()
 
     [doc] = repo.list_documents(PUBLIC_WORKSPACE_ID)
     assert (doc.status, doc.doc_type, doc.title) == ("indexed", "act", "Sample Act")
@@ -320,7 +322,7 @@ def test_a_public_blob_outside_sources_yaml_is_poisoned(
     monkeypatch.setattr(worker, "load_sources", lambda: {})
     blobs.upload("public/unknown.pdf", ACT_PDF)
     queue.put(event_grid("https://st.blob.core.windows.net/documents/public/unknown.pdf"))
-    indexer.process_batch()
+    indexer.process_next()
     assert len(queue.poison) == 1
 
 
@@ -351,8 +353,66 @@ def test_a_transient_error_leaves_the_message_for_a_retry(
     monkeypatch.setattr(worker, "load_sources", lambda: {"sample-act": ACT})
     queue.put(event_grid("https://st.blob.core.windows.net/documents/public/sample-act.pdf"))
     # The blob isn't there (yet): the download fails, which a later attempt can fix.
-    indexer.process_batch()
+    indexer.process_next()
     assert len(queue.messages) == 1 and queue.poison == []
+
+
+def test_a_message_is_renewed_while_its_document_is_indexed(
+    repo: SqliteRepository,
+    store: FakeVectorStore,
+    blobs: FakeBlobStore,
+    queue: FakeIngestQueue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Found on day 24: the 1961 Act outlasts the timeout, and a second execution got it too."""
+    doc = upload(repo, blobs, queue)
+    renewed = threading.Event()
+
+    def slow(texts: list[str]) -> list[list[float]]:
+        assert renewed.wait(5), "the message was not renewed during the work"
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(pipeline, "embed_texts", slow)
+    renew = queue.renew
+
+    def spy(msg: QueueMessage, visibility_timeout: int) -> QueueMessage:
+        out = renew(msg, visibility_timeout)
+        renewed.set()
+        return out
+
+    monkeypatch.setattr(queue, "renew", spy)
+    Indexer(repo, store, blobs, queue, visibility_timeout=0.03).process_next()  # type: ignore[arg-type]
+
+    stored = repo.get_document("ws-a", doc.id)
+    assert stored is not None and stored.status == "indexed"
+    assert queue.messages == {}  # deleted with the renewed receipt: the fake rejects a stale one
+
+
+def test_a_failed_renewal_does_not_stop_the_job(
+    indexer: Indexer, queue: FakeIngestQueue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queue.put("{}")
+    [msg] = queue.receive(1, 60)
+    tried = threading.Event()
+
+    def down(msg: QueueMessage, visibility_timeout: int) -> QueueMessage:
+        tried.set()
+        raise ConnectionError("queue unreachable")
+
+    monkeypatch.setattr(queue, "renew", down)
+    with worker._Lease(queue, msg, 0.03) as lease:  # type: ignore[arg-type]
+        assert tried.wait(5)
+    assert lease.msg is msg and not lease._thread.is_alive()
+
+
+def test_only_one_message_is_taken_at_a_time(
+    indexer: Indexer, repo: SqliteRepository, blobs: FakeBlobStore, queue: FakeIngestQueue
+) -> None:
+    upload(repo, blobs, queue)
+    upload(repo, blobs, queue, ACT_PDF)
+    assert indexer.process_next() == 1
+    [waiting] = queue.messages.values()
+    assert waiting[1:3] == [0, True]  # never received: free for another execution
 
 
 def test_the_loop_survives_a_queue_outage(
