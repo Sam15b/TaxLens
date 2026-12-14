@@ -51,6 +51,11 @@ DocumentType = Literal[
 Severity = Literal["high", "medium", "low", "info"]
 
 
+class DocumentIncompleteError(RuntimeError):
+    """The store returned only some of the document's chunks (they aren't all visible yet). A review
+    of part of a document would look like a clean bill of health for the rest."""
+
+
 class DocumentClassification(BaseModel):
     document_type: DocumentType
     summary: str = Field(description="Two sentences; placeholders kept as they are")
@@ -141,6 +146,8 @@ def run(state: TaxLensState) -> dict[str, Any]:
     chunks: list[SearchHit] = []
     if document_id and workspace_id:
         chunks = qa.get_store().document_chunks(document_id=document_id, workspace_id=workspace_id)
+    if len(chunks) < (expected := state.get("expected_chunks", 0)):
+        raise DocumentIncompleteError(f"{len(chunks)} of {expected} chunks are visible")
     usable = [c for c in chunks if not c.metadata.get("suspicious")]
     if len(usable) < len(chunks):
         log.warning("left %d suspicious chunk(s) out of the review", len(chunks) - len(usable))

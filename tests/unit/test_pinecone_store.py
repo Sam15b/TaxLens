@@ -172,7 +172,9 @@ def test_upsert_groups_by_namespace_and_batches(store: ps.PineconeStore) -> None
 
 def test_delete_document_by_id_prefix(store: ps.PineconeStore) -> None:
     store.upsert([make_record("a", i) for i in range(5)] + [make_record("ab", 0)])
+    assert store.document_count(document_id="a", workspace_id="public") == 5
     assert store.delete_document(document_id="a", workspace_id="public") == 5
+    assert store.document_count(document_id="a", workspace_id="public") == 0
     assert list(fake(store).records["public"]) == ["ab#00000"]
     store.delete_namespace("public")
     assert store.count("public") == 0

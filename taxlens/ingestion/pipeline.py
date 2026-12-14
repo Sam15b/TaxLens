@@ -14,9 +14,13 @@ dropped: nothing can unmask a stored chunk. Public government documents are not 
 
 A document deleted while it is being indexed (``DELETE /documents/{id}``) gets no chunks: the
 upsert is skipped, or undone if the delete came in between.
+
+``indexed`` means searchable: Pinecone shows new records a few seconds after it has accepted them,
+so the status changes only once every chunk is visible (or ``VISIBLE_TIMEOUT`` has passed).
 """
 
 import logging
+import time
 from datetime import date
 from functools import cache
 from pathlib import Path
@@ -30,7 +34,12 @@ from taxlens.ingestion.cleaning import clean_pages
 from taxlens.ingestion.loaders import load_pdf, needs_ocr
 from taxlens.ingestion.metadata import extract_metadata
 from taxlens.llm.embeddings import embed_texts
-from taxlens.retrieval.base import ChunkRecord, VectorStore, chunk_id
+from taxlens.retrieval.base import (
+    ChunkRecord,
+    VectorStore,
+    VectorStoreUnavailableError,
+    chunk_id,
+)
 from taxlens.security.injection import is_suspicious
 from taxlens.security.pii import get_masker
 from taxlens.storage.base import NotFoundError, Repository
@@ -130,6 +139,30 @@ def mask_pages(pages: list[str], title: str | None) -> tuple[list[str], str | No
     return parts[1:], (parts[0] or None) if title else None, count
 
 
+VISIBLE_TIMEOUT = 60.0
+VISIBLE_POLL = 1.0
+
+
+def wait_until_visible(store: VectorStore, doc: Document, expected: int) -> bool:
+    """Whether the store lists all of the document's chunks, asking until ``VISIBLE_TIMEOUT``. A
+    store without ``document_count`` (in memory) is consistent at once."""
+    count = getattr(store, "document_count", None)
+    if count is None:
+        return True
+    deadline = time.monotonic() + VISIBLE_TIMEOUT
+    while True:
+        try:
+            seen = count(document_id=doc.id, workspace_id=doc.workspace_id)
+        except VectorStoreUnavailableError:
+            seen = 0  # the chunks are stored: not a reason to index the document again
+        if seen >= expected:
+            return True
+        if time.monotonic() >= deadline:
+            log.warning("%s: only %d of %d chunks are visible yet", doc.id, seen, expected)
+            return False
+        time.sleep(VISIBLE_POLL)
+
+
 def ingest_document(
     repo: Repository,
     store: VectorStore,
@@ -177,6 +210,7 @@ def ingest_document(
             return 0
         store.delete_document(document_id=document_id, workspace_id=workspace_id)
         store.upsert(records)
+        wait_until_visible(store, doc, len(records))  # too slow: /review checks the count again
         if repo.get_document(workspace_id, document_id) is None:  # deleted during the upsert
             store.delete_document(document_id=document_id, workspace_id=workspace_id)
             log.info("%s was deleted while it was being indexed: chunks removed", document_id)

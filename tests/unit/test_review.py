@@ -267,6 +267,24 @@ def test_a_document_still_being_indexed_is_409(
     assert r.status_code == 409 and r.json()["error"]["code"] == "not_indexed"
 
 
+def test_a_document_whose_chunks_are_not_all_visible_yet_is_409_not_an_empty_review(
+    client: TestClient,
+    api_repo: SqliteRepository,
+    store: FakeVectorStore,
+    models: tuple[Scripted, Scripted],
+) -> None:
+    doc = add_client_document(api_repo, store)  # three chunks
+    api_repo.update_document("ws-a", doc.id, chunk_count=3)
+    assert client.post("/review", json={"document_id": doc.id}).status_code == 200
+    models[0].prompts.clear()
+
+    api_repo.update_document("ws-a", doc.id, chunk_count=4)
+    r = client.post("/review", json={"document_id": doc.id})
+    assert r.status_code == 409 and r.headers["Retry-After"] == "5"
+    assert r.json()["error"]["code"] == "not_indexed"
+    assert models[0].prompts == []  # no LLM call on half a document
+
+
 def test_review_needs_the_review_scope(
     api_app: FastAPI, api_repo: SqliteRepository, make_user: Callable[..., User]
 ) -> None:

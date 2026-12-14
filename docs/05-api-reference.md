@@ -172,7 +172,9 @@ calculator), so the client can show the slab breakdown.
 ## 5.5 `POST /review`. Scope: `review`
 
 Review a client document that was already ingested. `X-Workspace-Id` is required; the document
-must be in that workspace (404) and `indexed` (409 `not_indexed`). The provisions come from the
+must be in that workspace (404) and `indexed` (409 `not_indexed`;
+with `Retry-After: 5` when it was indexed moments ago and Pinecone doesn't show every chunk yet, as
+a review of half a document would be misleading). The provisions come from the
 `public` corpus only. A `focus` is masked and screened like an `/ask` question: an injection is
 `400 refused`, audited as `refused_injection`. Findings that cite no retrieved source are dropped.
 (Uploading inline is not built yet: upload with `POST /ingest` first.)

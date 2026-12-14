@@ -1,9 +1,9 @@
 """``POST /review``: cited findings on an indexed client document (docs/05-api-reference.md § 5.5).
 
 Needs the ``review`` scope and an ``X-Workspace-Id`` the caller is a member of; the document must
-be in that workspace (else 404) and ``indexed`` (else 409). The review reads the document's
-chunks, which were masked at ingest, checks them against the public corpus only, and returns
-findings that cite it. The output stays masked.
+be in that workspace (else 404) and ``indexed``, with every chunk visible (else 409). The review
+reads the document's chunks, which were masked at ingest, checks them against the public corpus
+only, and returns findings that cite it. The output stays masked.
 
 Audited as ``review`` with the document id, or as ``refused_injection`` when the ``focus`` is
 refused as a prompt injection (400).
@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, Request, Security
 
 from taxlens.agent.graph import review_document
 from taxlens.agent.nodes.guards import INJECTION_REASON
+from taxlens.agent.nodes.review import DocumentIncompleteError
 from taxlens.agent.prompts import REVIEW_PROMPT_VERSION
 from taxlens.api.deps import (
     CurrentUser,
@@ -38,6 +39,8 @@ from taxlens.llm.providers import model_name
 from taxlens.observability.tracing import current_trace_id, request_span
 from taxlens.security.audit import AuditRecord, request_hash
 from taxlens.storage.base import Repository
+
+INCOMPLETE = "The document was indexed moments ago and isn't fully searchable yet; try again"
 
 router = APIRouter(tags=["review"])
 
@@ -79,7 +82,15 @@ def review(
     with request_span(
         "review", prompt_version=REVIEW_PROMPT_VERSION, request_id=current_request_id() or ""
     ):
-        result = review_document(document.id, workspace_id=workspace_id, focus=req.focus)
+        try:
+            result = review_document(
+                document.id,
+                workspace_id=workspace_id,
+                focus=req.focus,
+                expected_chunks=document.chunk_count,
+            )
+        except DocumentIncompleteError:
+            raise ApiError(409, "not_indexed", INCOMPLETE, {"Retry-After": "5"}) from None
         trace_id = current_trace_id()
     audit.trace_id = trace_id
     audit.pii_entity_counts = dict(result.get("pii_entity_counts") or {})

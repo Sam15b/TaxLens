@@ -152,6 +152,13 @@ class PineconeStore:
                 hits += [_hit(workspace_id, fetched[i], 0.0) for i in batch if i in fetched]
         return hits
 
+    def document_count(self, *, document_id: str, workspace_id: str) -> int:
+        """How many of the document's chunks can be listed now. Eventually consistent: just after
+        an upsert it is lower than what was stored."""
+        with _pinecone_call():
+            pages = self.index.list(prefix=f"{document_id}#", namespace=namespace_for(workspace_id))
+            return sum(len(page.vectors) for page in pages)
+
     def delete_namespace(self, workspace_id: str) -> None:
         """Delete a whole workspace (``index.delete(delete_all=True)`` on its namespace)."""
         self.index.delete(delete_all=True, namespace=namespace_for(workspace_id))
