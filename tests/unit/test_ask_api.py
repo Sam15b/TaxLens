@@ -6,13 +6,15 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
 from taxlens.agent.graph import get_graph
 from taxlens.agent.nodes import qa
 from taxlens.agent.prompts import DISCLAIMER, NOT_FOUND, PROMPT_VERSION
 from taxlens.api.routes import ask as ask_route
+from taxlens.llm import providers
 from taxlens.llm.providers import ProviderUnavailableError
-from taxlens.retrieval.base import ChunkRecord
+from taxlens.retrieval.base import ChunkRecord, VectorStoreUnavailableError
 from taxlens.security.auth import create_access_token
 from taxlens.storage.models import PUBLIC_WORKSPACE_ID, User
 from tests.fakes import FakeVectorStore, ScriptedChatModel, corpus_chunks, wire_qa
@@ -107,6 +109,54 @@ def test_no_llm_provider_is_a_503_envelope(
             "request_id": "req-1",
         }
     }
+
+
+def test_both_providers_failing_is_a_503_that_says_when_to_retry(
+    client: TestClient, store: FakeVectorStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Found on day 24: two 429s came back as a plain-text 500."""
+
+    class QuotaExceeded(FakeListChatModel):
+        def _call(self, *args: Any, **kwargs: Any) -> str:
+            raise RuntimeError("429 quota exceeded for org_secret")
+
+    wire_qa(monkeypatch, store, ScriptedChatModel())
+    monkeypatch.setattr(providers, "_build", lambda *_: QuotaExceeded(responses=["x"]))
+    monkeypatch.setattr(qa, "get_llm", providers.get_chat_model)
+    r = client.post("/ask", json={"question": "TDS on fees?"}, headers={"X-Request-Id": "req-2"})
+    assert r.status_code == 503 and r.headers["Retry-After"] == "30"
+    error = r.json()["error"]
+    assert (error["code"], error["request_id"]) == ("llm_unavailable", "req-2")
+    assert "org_secret" not in r.text
+
+
+def test_a_vector_store_outage_is_a_503(
+    client: TestClient, store: FakeVectorStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wire_qa(monkeypatch, store, ScriptedChatModel())
+
+    def down(**_: Any) -> None:
+        raise VectorStoreUnavailableError("The search index is unavailable")
+
+    monkeypatch.setattr(store, "hybrid_search", down)
+    r = client.post("/ask", json={"question": "TDS on fees?"})
+    assert r.status_code == 503 and r.headers["Retry-After"] == "30"
+    assert r.json()["error"]["code"] == "search_unavailable"
+
+
+def test_an_unexpected_error_is_an_enveloped_500_with_the_request_id(
+    api_app: FastAPI,
+    auth_headers: dict[str, str],
+    store: FakeVectorStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wire_qa(monkeypatch, store, ScriptedChatModel())  # no scripted reply left: IndexError
+    client = TestClient(api_app, headers=auth_headers, raise_server_exceptions=False)
+    r = client.post("/ask", json={"question": "TDS on fees?"}, headers={"X-Request-Id": "req-3"})
+    assert r.status_code == 500 and r.headers["X-Request-Id"] == "req-3"
+    error = r.json()["error"]
+    assert (error["code"], error["request_id"]) == ("internal_error", "req-3")
+    assert "pop from empty list" not in r.text
 
 
 def test_calc_route_returns_the_calculation(

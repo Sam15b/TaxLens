@@ -8,6 +8,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -56,10 +57,11 @@ class FakeBlobStore:
 
 class FakeIngestQueue:
     """An in-memory ingest queue. A received message stays hidden until it is deleted or
-    ``expire()`` makes it visible again (its visibility timeout running out)."""
+    ``expire()`` makes it visible again (its visibility timeout running out). Like the service, it
+    accepts only the latest pop receipt."""
 
     def __init__(self) -> None:
-        self.messages: dict[str, list[Any]] = {}  # id -> [content, dequeue_count, visible]
+        self.messages: dict[str, list[Any]] = {}  # id -> [content, dequeue_count, visible, receipt]
         self.poison: list[str] = []
         self._next = 0
 
@@ -69,7 +71,7 @@ class FakeIngestQueue:
     def put(self, content: str) -> None:
         """Enqueue raw text, like Event Grid does."""
         self._next += 1
-        self.messages[f"m{self._next}"] = [content, 0, True]
+        self.messages[f"m{self._next}"] = [content, 0, True, 0]
 
     def receive(self, max_messages: int, visibility_timeout: int) -> list[QueueMessage]:
         out = []
@@ -77,14 +79,25 @@ class FakeIngestQueue:
             if m[2] and len(out) < max_messages:
                 m[1] += 1
                 m[2] = False
-                out.append(QueueMessage(id=mid, pop_receipt="r", content=m[0], dequeue_count=m[1]))
+                m[3] += 1
+                out.append(QueueMessage(mid, f"r{m[3]}", content=m[0], dequeue_count=m[1]))
         return out
 
     def expire(self) -> None:
         for m in self.messages.values():
             m[2] = True
 
+    def _check(self, msg: QueueMessage) -> None:
+        assert msg.pop_receipt == f"r{self.messages[msg.id][3]}", "PopReceiptMismatch"
+
+    def renew(self, msg: QueueMessage, visibility_timeout: int) -> QueueMessage:
+        self._check(msg)
+        m = self.messages[msg.id]
+        m[3] += 1
+        return replace(msg, pop_receipt=f"r{m[3]}")
+
     def delete(self, msg: QueueMessage) -> None:
+        self._check(msg)
         del self.messages[msg.id]
 
     def to_poison(self, msg: QueueMessage) -> None:

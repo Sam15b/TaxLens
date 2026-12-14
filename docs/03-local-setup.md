@@ -40,7 +40,7 @@ uv add fastapi "uvicorn[standard]" pydantic-settings python-multipart sqlalchemy
 uv add pinecone azure-cosmos
 
 # Ingestion (LlamaIndex) + embeddings
-uv add llama-index-core llama-index-readers-file llama-index-embeddings-fastembed pymupdf fastembed
+uv add llama-index-core pymupdf fastembed
 
 # Orchestration + LLM providers
 uv add langgraph langchain-core langchain-google-genai langchain-groq langchain-ollama

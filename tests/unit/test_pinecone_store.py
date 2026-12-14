@@ -8,7 +8,12 @@ from typing import Any
 import pytest
 
 from taxlens.retrieval import pinecone_store as ps
-from taxlens.retrieval.base import ChunkRecord, SearchFilters, chunk_id
+from taxlens.retrieval.base import (
+    ChunkRecord,
+    SearchFilters,
+    VectorStoreUnavailableError,
+    chunk_id,
+)
 from taxlens.retrieval.pinecone_filters import (
     from_metadata,
     int_to_date,
@@ -167,7 +172,9 @@ def test_upsert_groups_by_namespace_and_batches(store: ps.PineconeStore) -> None
 
 def test_delete_document_by_id_prefix(store: ps.PineconeStore) -> None:
     store.upsert([make_record("a", i) for i in range(5)] + [make_record("ab", 0)])
+    assert store.document_count(document_id="a", workspace_id="public") == 5
     assert store.delete_document(document_id="a", workspace_id="public") == 5
+    assert store.document_count(document_id="a", workspace_id="public") == 0
     assert list(fake(store).records["public"]) == ["ab#00000"]
     store.delete_namespace("public")
     assert store.count("public") == 0
@@ -255,3 +262,22 @@ def test_document_chunks_lists_and_fetches_one_documents_chunks_in_order(
     assert all(h.metadata["workspace_id"] == "ws-a" and h.document_id == "doc" for h in hits)
     assert hits[0].content and hits[0].score == 0.0
     assert fake(store).fetches == [2, 1]
+
+
+def test_pinecone_errors_become_one_error_without_the_index_host(
+    store: ps.PineconeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def down(**_: Any) -> None:
+        raise ConnectionError("taxlens-abc.svc.pinecone.io timed out")
+
+    for method in ("query", "list"):
+        monkeypatch.setattr(store.index, method, down)
+    calls: list[Any] = [
+        lambda: store.hybrid_search(query_text="q", query_vector=[1.0], workspace_ids=["public"]),
+        lambda: store.document_chunks(document_id="a", workspace_id="w1"),
+        lambda: store.delete_document(document_id="a", workspace_id="w1"),
+    ]
+    for call in calls:
+        with pytest.raises(VectorStoreUnavailableError) as err:
+            call()
+        assert "pinecone.io" not in str(err.value)

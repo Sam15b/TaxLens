@@ -190,6 +190,7 @@ ENVVARS=(
   AZURE_CLIENT_ID=$ID_CLIENT
   LLM_PROVIDER=gemini
   LLM_MODEL=gemini-2.5-flash
+  EMBEDDING_THREADS=1               # = --cpu: ONNX would otherwise start one thread per host core
 )
 
 # ── API ─────────────────────────────────────────────────────────
@@ -204,7 +205,7 @@ az containerapp create -n ca-taxlens-api -g $RG --environment $ENV \
 # ── Indexer job (event-driven, KEDA azure-queue scaler) ─────────
 az containerapp job create -n caj-taxlens-indexer -g $RG --environment $ENV \
   --trigger-type Event \
-  --replica-timeout 3600 --replica-retry-limit 1 --replica-completion-count 1 --parallelism 1 \
+  --replica-timeout 14400 --replica-retry-limit 0 --replica-completion-count 1 --parallelism 1 \
   --min-executions 0 --max-executions 3 --polling-interval 30 \
   --scale-rule-name ingest-queue --scale-rule-type azure-queue \
   --scale-rule-metadata "accountName=$ST" "queueName=ingest-jobs" "queueLength=1" \
@@ -538,3 +539,36 @@ Two settings it depends on:
   whose `eval` check passed.
 - When a PR changes a version range in `pyproject.toml`, `test_workflows.py` fails until
   `requirements.txt` says the same.
+
+## 8.8 Cold start and image size
+
+The API scales to zero, so a visitor after a quiet spell waits for: Azure to place a replica and
+pull the image, Python to import the app, and the models to load (BGE, SPLADE, spaCy).
+
+- **The image is three stages** (`Dockerfile`): only the venv and the models are copied into the
+  last one. Before day 24 uv's download cache, a second copy of every package, was in the
+  dependency layer.
+- **Warm-up** (`taxlens/warmup.py`, on with `WARM_UP=true` in the image): a background thread loads
+  everything lazy when the server starts. `/health` answers meanwhile. `load_once` makes a request
+  that arrives first wait for the same load; a second load would double the memory.
+- **`EMBEDDING_THREADS` must equal the replica's CPUs** (`infra/deploy.sh` sets both to 1). ONNX
+  Runtime counts the host's cores, and the extra threads only fight over the one CPU.
+
+Measured on 2026-12-14. Containers: a GitHub runner with Azure's limits (`--cpus 1 --memory 2g`),
+[run](https://github.com/Sam15b/TaxLens/actions/runs/49269316869), median of 3. First question: a
+laptop, the real API with a fake LLM server, `/ask` 10 s after signing in, median of 3.
+
+| | before | after |
+|---|---:|---:|
+| Compressed image, what a node pulls | 1,245 MB | 917 MB |
+| Image on disk | 3.95 GB | 2.64 GB |
+| Container start → `/health` | 2.0 s | 2.1 s |
+| Container start → models loaded in `/ready` | 3.3 s | 3.5 s |
+| First `/ask` after a wake-up | 7.1 s | 3.6 s |
+| Indexer, 16 full-size chunks in 2 GiB | killed (out of memory) | 1.58 GB peak, 0.72 s per chunk |
+
+Container start itself didn't get faster: imports and model loads were already only about 3 s on
+this hardware. What changed is the pull and who waits for the loads. The real cold start, with
+Azure's scheduling and pull, goes into the [runbook](runbook.md#measured) after the first
+deployment. CI repeats the container rows for every PR (`scripts/measure_image.sh`, in the
+`docker-image` job's summary) and fails if the indexer no longer fits its memory.

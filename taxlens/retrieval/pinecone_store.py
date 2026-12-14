@@ -10,17 +10,27 @@
 See docs/01-architecture.md § 1.3 B.
 """
 
-from collections.abc import Sequence
+import logging
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from itertools import batched
 from typing import Any
 
 from taxlens.config import settings
-from taxlens.retrieval.base import ChunkRecord, SearchFilters, SearchHit
+from taxlens.retrieval.base import (
+    ChunkRecord,
+    SearchFilters,
+    SearchHit,
+    VectorStoreUnavailableError,
+)
 from taxlens.retrieval.fusion import rrf_fuse
 from taxlens.retrieval.pinecone_filters import from_metadata, to_metadata, to_pinecone_filter
 from taxlens.retrieval.query_parser import section_refs_in
 from taxlens.storage.models import PUBLIC_WORKSPACE_ID
 
+log = logging.getLogger(__name__)
+
+UNAVAILABLE = "The search index is unavailable right now; try again in a moment"
 UPSERT_BATCH = 100  # records per request: stays under Pinecone's 2 MB request limit
 BOOST_TOP_K = 10
 FETCH_BATCH = 100  # ids per fetch: they go in the URL
@@ -62,6 +72,17 @@ def _hit(workspace_id: str, match: Any, score: float) -> SearchHit:
         score=score,
         metadata=meta,
     )
+
+
+@contextmanager
+def _pinecone_call() -> Iterator[None]:
+    """Whatever Pinecone raises (after the SDK's own retries) becomes one error the API answers
+    with a 503. The original names the index host, so it goes to the log only."""
+    try:
+        yield
+    except Exception as exc:
+        log.warning("Pinecone failed: %s: %s", type(exc).__name__, str(exc)[:300])
+        raise VectorStoreUnavailableError(UNAVAILABLE) from exc
 
 
 class PineconeStore:
@@ -108,26 +129,35 @@ class PineconeStore:
     def delete_document(self, *, document_id: str, workspace_id: str) -> int:
         """Delete every chunk whose id starts with ``{document_id}#``; returns how many."""
         ns, deleted = namespace_for(workspace_id), 0
-        for page in self.index.list(prefix=f"{document_id}#", namespace=ns):
-            ids = [v.id for v in page.vectors]
-            if ids:
-                self.index.delete(ids=ids, namespace=ns)
-                deleted += len(ids)
+        with _pinecone_call():
+            for page in self.index.list(prefix=f"{document_id}#", namespace=ns):
+                ids = [v.id for v in page.vectors]
+                if ids:
+                    self.index.delete(ids=ids, namespace=ns)
+                    deleted += len(ids)
         return deleted
 
     def document_chunks(self, *, document_id: str, workspace_id: str) -> list[SearchHit]:
         """List the ids by prefix, then fetch them (at most ``FETCH_BATCH`` per request)."""
         ns = namespace_for(workspace_id)
-        ids = sorted(
-            v.id
-            for page in self.index.list(prefix=f"{document_id}#", namespace=ns)
-            for v in page.vectors
-        )
         hits = []
-        for batch in batched(ids, FETCH_BATCH):
-            fetched = self.index.fetch(ids=list(batch), namespace=ns).vectors
-            hits += [_hit(workspace_id, fetched[i], 0.0) for i in batch if i in fetched]
+        with _pinecone_call():
+            ids = sorted(
+                v.id
+                for page in self.index.list(prefix=f"{document_id}#", namespace=ns)
+                for v in page.vectors
+            )
+            for batch in batched(ids, FETCH_BATCH):
+                fetched = self.index.fetch(ids=list(batch), namespace=ns).vectors
+                hits += [_hit(workspace_id, fetched[i], 0.0) for i in batch if i in fetched]
         return hits
+
+    def document_count(self, *, document_id: str, workspace_id: str) -> int:
+        """How many of the document's chunks can be listed now. Eventually consistent: just after
+        an upsert it is lower than what was stored."""
+        with _pinecone_call():
+            pages = self.index.list(prefix=f"{document_id}#", namespace=namespace_for(workspace_id))
+            return sum(len(page.vectors) for page in pages)
 
     def delete_namespace(self, workspace_id: str) -> None:
         """Delete a whole workspace (``index.delete(delete_all=True)`` on its namespace)."""
@@ -184,13 +214,14 @@ class PineconeStore:
         index). Each match keeps the workspace whose namespace returned it."""
         matches: list[Match] = []
         for ws in workspace_ids:
-            res = self.index.query(
-                namespace=namespace_for(ws),
-                vector=dense,
-                sparse_vector=sparse if sparse["indices"] else None,
-                top_k=top_k,
-                filter=flt or None,
-                include_metadata=True,
-            )
+            with _pinecone_call():
+                res = self.index.query(
+                    namespace=namespace_for(ws),
+                    vector=dense,
+                    sparse_vector=sparse if sparse["indices"] else None,
+                    top_k=top_k,
+                    filter=flt or None,
+                    include_metadata=True,
+                )
             matches.extend((ws, m) for m in res.matches)
         return sorted(matches, key=lambda wm: wm[1].score, reverse=True)[:top_k]

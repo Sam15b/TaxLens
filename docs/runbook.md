@@ -69,7 +69,9 @@ az storage blob upload-batch -d documents --destination-path public/ -s data/raw
   --account-name $ST --auth-mode login --pattern "*.pdf"
 ```
 
-Each file is a `BlobCreated` event, a queue message and (at most 2 at a time) an execution. A
+Each file is a `BlobCreated` event, a queue message and (at most 2 at a time) an execution. On
+one CPU a chunk takes 2–3 s, so the Income-tax Act, 1961 (2,035 chunks) runs for over an hour; the
+worker renews its queue message meanwhile. A
 file that fails five times ends up on `ingest-poison` with its document marked `failed`:
 
 ```bash
@@ -111,8 +113,9 @@ What the common failures look like:
 | Revision `Failed`, a Key Vault reference error | The identity's Key Vault role was still propagating, or a secret is missing | `infra/deploy.sh keyvault`, then `az containerapp update -n ca-taxlens-api -g rg-taxlens --revision-suffix retry1` |
 | API log: `JWT_SECRET must be set` | `jwt-secret` isn't referenced | Recreate the app: `az containerapp delete -n ca-taxlens-api -g rg-taxlens`, then `infra/deploy.sh api` |
 | Cosmos `403 Forbidden` (RBAC) | Data roles still propagating (up to ~15 min), or a wrong `AZURE_CLIENT_ID` | Wait; compare `AZURE_CLIENT_ID` with `summary` |
+| Execution `Failed` with exit code 137 | Out of memory: the replica has 2 GiB | Check `SPARSE_BATCH` and `BATCH_SIZE` in `taxlens/llm/embeddings.py` (1 and 8); memory grows with them |
 | Executions never start | No message on `ingest-jobs` (Event Grid only routes `public/`), or a scaler auth error in the system log | `infra/deploy.sh check-eventgrid` (delete the job first), `az containerapp job show ... --query properties.configuration.eventTriggerConfig` |
-| Execution `Failed` after 3600 s | A document too big for the replica timeout | Raise `--replica-timeout` with `az containerapp job update` |
+| Execution `Failed` after 14400 s | A document too big for the replica timeout | Raise `--replica-timeout` with `az containerapp job update` |
 
 ## 3. Deploying a new image, and rolling back
 
@@ -292,4 +295,4 @@ Filled in from the first real run (issue #29).
 | CI `deploy` job (both `az ... update` calls to an active revision) | _not measured yet_ |
 | CI `smoke` job: first `/ready` (cold start + model load) | _not measured yet_ |
 | Indexer execution for one Act PDF (start to `Succeeded`) | _not measured yet_ |
-| Image size on GHCR | _not measured yet_ (CI's docker-image job prints the local size) |
+| Image size on GHCR (compressed) | 1,245 MB on 2026-12-13; 917 MB for the day-24 image (measured in CI, docs/08 § 8.8) |

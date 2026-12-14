@@ -8,7 +8,7 @@ import pytest
 
 from scripts import seed_index
 from taxlens.ingestion import pipeline
-from taxlens.retrieval.base import SearchFilters
+from taxlens.retrieval.base import SearchFilters, VectorStoreUnavailableError
 from taxlens.storage.base import Repository
 from taxlens.storage.models import PUBLIC_WORKSPACE_ID, Document
 from tests.fakes import FakeVectorStore
@@ -201,3 +201,56 @@ def test_seed_registers_and_indexes_listed_pdfs_once(
     docs = repo.list_documents(PUBLIC_WORKSPACE_ID)
     assert len(docs) == 1 and docs[0].blob_path.endswith("sample-act.pdf")
     seed_index.wait_until_searchable(vector_store, 0)  # FakeVectorStore has no count: no-op
+
+
+# ── eventual consistency (day 24: /review right after "indexed" found no chunks) ──────
+
+
+class LaggingStore(FakeVectorStore):
+    """Like Pinecone: accepted chunks are listed only after a few more calls."""
+
+    def __init__(self, polls: int, errors: int = 0) -> None:
+        super().__init__()
+        self.polls, self.errors = polls, errors
+        self.on_poll: list[str] = []
+        self.status = lambda: ""
+
+    def document_count(self, *, document_id: str, workspace_id: str) -> int:
+        self.on_poll.append(self.status())
+        if self.errors:
+            self.errors -= 1
+            raise VectorStoreUnavailableError("down")
+        if len(self.on_poll) <= self.polls:
+            return 0
+        return len(self.document_chunks(document_id=document_id, workspace_id=workspace_id))
+
+
+@pytest.mark.parametrize("errors", [0, 2])
+def test_a_document_is_indexed_only_once_its_chunks_are_visible(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, errors: int
+) -> None:
+    monkeypatch.setattr(pipeline, "VISIBLE_POLL", 0.0)
+    store = LaggingStore(polls=3, errors=errors)
+    doc = add_doc(repo, FIXTURES / "sample_act.pdf")
+
+    def status() -> str:
+        stored = repo.get_document(PUBLIC_WORKSPACE_ID, doc.id)
+        assert stored is not None
+        return stored.status
+
+    store.status = status
+    assert pipeline.ingest_document(repo, store, PUBLIC_WORKSPACE_ID, doc.id, source=ACT) > 0
+    assert store.on_poll == ["processing"] * 4
+    assert status() == "indexed"
+
+
+def test_a_slow_index_does_not_block_the_worker_forever(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(pipeline, "VISIBLE_TIMEOUT", 0.0)
+    doc = add_doc(repo, FIXTURES / "sample_act.pdf")
+    store = LaggingStore(polls=99)
+    n = pipeline.ingest_document(repo, store, PUBLIC_WORKSPACE_ID, doc.id, source=ACT)
+    stored = repo.get_document(PUBLIC_WORKSPACE_ID, doc.id)
+    assert stored is not None and (stored.status, stored.chunk_count) == ("indexed", n)
+    assert f"only 0 of {n} chunks are visible" in caplog.text

@@ -113,16 +113,18 @@ def answer_question(
 
 
 def review_document(
-    document_id: str, *, workspace_id: str, focus: str | None = None
+    document_id: str, *, workspace_id: str, focus: str | None = None, expected_chunks: int = 0
 ) -> dict[str, Any]:
     """Review one indexed document of ``workspace_id`` (membership already checked). The focus,
     like a question, goes into the PII scope: ``input_guard`` masks it and checks it for prompt
-    injection. The result stays masked."""
+    injection. The result stays masked. Raises ``DocumentIncompleteError`` when the store returns
+    fewer than ``expected_chunks`` chunks."""
     state: TaxLensState = {
         "mode": "review",
         "workspace_ids": [workspace_id, PUBLIC_WORKSPACE_ID],
         "document_id": document_id,
         "document_workspace_id": workspace_id,
+        "expected_chunks": expected_chunks,
         "attempts": 0,
     }
     with pii_scope(focus or ""):

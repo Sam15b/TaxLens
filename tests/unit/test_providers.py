@@ -46,6 +46,20 @@ def test_fallback_answers_when_the_primary_raises(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.usefixtures("keys")
+def test_when_every_provider_fails_the_error_is_ours_not_theirs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_builds(monkeypatch, {"gemini": Broken(responses=["x"]), "groq": Broken(responses=["x"])})
+    with pytest.raises(providers.ProviderCallError) as err:
+        providers.get_chat_model().invoke("hi")
+    assert str(err.value) == providers.CALL_FAILED  # not the provider's text
+    assert "429" in str(err.value.__cause__)
+    fake_builds(monkeypatch, {"gemini": Structured(None), "groq": Structured(None)})
+    with pytest.raises(providers.ProviderCallError):
+        providers.get_structured_model(Answer).invoke("q")
+
+
+@pytest.mark.usefixtures("keys")
 def test_primary_answers_when_it_works(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_builds(
         monkeypatch,

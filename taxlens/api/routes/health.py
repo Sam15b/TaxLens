@@ -5,8 +5,9 @@
 - ``repository``: a point read in SQLite / Cosmos DB (an unmigrated SQLite file fails it too)
 - ``vector_store``: Pinecone ``describe_index_stats`` (an in-process store has nothing to ping)
 - ``blob``: the documents container exists
-- ``models``: the dense and sparse embedding models are loaded; the first ``/ready`` loads them,
-  so a smoke test that waits for it also warms up a new revision
+- ``models``: the dense and sparse embedding models and the PII masker are loaded. The warm-up
+  (``taxlens/warmup.py``) loads them at startup and this waits for it; without it, the first
+  ``/ready`` loads them, so a smoke test that waits for it also warms up a new revision
 
 The checks run in parallel, each given ``CHECK_TIMEOUT`` seconds, and a check that is still running
 from an earlier probe is waited for rather than started again (two model loads would double the
@@ -72,9 +73,11 @@ def check_blob() -> None:
 
 def check_models() -> None:
     from taxlens.llm.embeddings import get_embedder, get_sparse_embedder
+    from taxlens.security.pii import get_masker
 
     get_embedder()
     get_sparse_embedder()
+    get_masker()  # every /ask and /redact needs it
 
 
 DEFAULT_CHECKS: dict[str, Check] = {

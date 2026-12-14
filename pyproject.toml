@@ -18,8 +18,6 @@ dependencies = [
     "azure-cosmos>=4.17,<5",
     "pinecone>=10.3,<11",
     "llama-index-core>=0.14.25,<0.15",
-    "llama-index-readers-file>=0.7,<0.8",
-    "llama-index-embeddings-fastembed>=0.7,<0.8",
     "pymupdf>=2.1,<3",
     "fastembed>=0.9,<1",
     "langgraph>=1.2,<2",
@@ -67,6 +65,13 @@ dev = [
 # llama_index's SentenceSplitter) refuses to open hard-linked data files (CWE-59 check).
 # The Dockerfile sets UV_LINK_MODE=copy for the same reason.
 link-mode = "copy"
+
+# A direct wheel URL has no index to ask, so uv would download the model just to read this. In
+# Dependabot that download is a 401, which failed every Python update. Change it with the URL.
+[[tool.uv.dependency-metadata]]
+name = "en-core-web-sm"
+version = "3.8.0"
+requires-dist = []
 
 [tool.ruff]
 line-length = 100

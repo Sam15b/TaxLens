@@ -24,7 +24,8 @@ FastAPI generates the OpenAPI spec automatically. In a running app it is at `/do
 | 415 | Not a PDF (checked by magic bytes, not just the extension) |
 | 422 | Pydantic validation error (`validation_error`). The rejected input is never repeated, since it may hold PII |
 | 429 | Over a rate limit (`rate_limited`); `Retry-After` says how many seconds to wait |
-| 503 | LLM provider and fallback both unavailable |
+| 500 | A bug or an unexpected failure (`internal_error`). The `request_id` is in the server log |
+| 503 | `llm_unavailable`: no LLM key, or Gemini and Groq both failed (a 429 from either counts); `search_unavailable`: Pinecone didn't answer; `queue_unavailable`. The first two carry `Retry-After: 30` |
 
 Rate limits (moving window, `taxlens/api/ratelimit.py`): `/ask` 30 a minute and `/review` 10 a
 minute per user, `/auth/token` 5 a minute per client address, right or wrong passwords alike.
@@ -171,7 +172,9 @@ calculator), so the client can show the slab breakdown.
 ## 5.5 `POST /review`. Scope: `review`
 
 Review a client document that was already ingested. `X-Workspace-Id` is required; the document
-must be in that workspace (404) and `indexed` (409 `not_indexed`). The provisions come from the
+must be in that workspace (404) and `indexed` (409 `not_indexed`;
+with `Retry-After: 5` when it was indexed moments ago and Pinecone doesn't show every chunk yet, as
+a review of half a document would be misleading). The provisions come from the
 `public` corpus only. A `focus` is masked and screened like an `/ask` question: an injection is
 `400 refused`, audited as `refused_injection`. Findings that cite no retrieved source are dropped.
 (Uploading inline is not built yet: upload with `POST /ingest` first.)

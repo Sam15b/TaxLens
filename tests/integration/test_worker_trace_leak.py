@@ -63,7 +63,7 @@ def run_worker(tmp_path: Path) -> FakeVectorStore:
     repo.create_document(doc)
     blobs.upload(doc.blob_path, PDF)
     queue.enqueue({"workspace_id": "ws-a", "document_id": doc.id})
-    Indexer(repo, store, blobs, queue).process_batch()
+    Indexer(repo, store, blobs, queue).process_next()
     stored = repo.get_document("ws-a", doc.id)
     repo.dispose()
     assert stored is not None and stored.status == "indexed", stored

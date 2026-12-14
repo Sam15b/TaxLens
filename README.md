@@ -10,7 +10,7 @@ Income-tax Acts (1961 and 2025), CBDT circulars and GST notifications, and every
 sources. It reviews uploaded client documents, and it masks personal data (PAN, Aadhaar, GSTIN,
 names, phone numbers) **before** any text reaches an LLM.
 
-> **Status:** 🚧 Sprints 1–3 done ([retro 1](docs/retros/sprint-1.md),
+> **Status:** 🚧 Sprints 1–4 done in code ([retro 1](docs/retros/sprint-1.md),
 > [retro 3](docs/retros/sprint-3.md)). Finished: ingestion of the
 > public corpus (Acts, circulars, GST notifications) into a Pinecone hybrid index (BGE + SPLADE,
 > RRF section boost), a Gemini → Groq LLM factory, and `POST /ask`, which answers with validated
@@ -51,8 +51,12 @@ names, phone numbers) **before** any text reaches an LLM.
 > first live runs wait for the API keys. Day 23: the gate fails a deliberately worse retrieval
 > setting in an offline run ([quality gate](#quality-gate)); rate limits on `/ask`, `/review` and
 > login; uploads are cut off at the size limit before authentication, and password-protected or
-> overlong PDFs fail with a clear reason; `pip-audit` and Dependabot watch the dependencies. Next:
-> day 24, fixes from production and the Sprint 4 demo
+> overlong PDFs fail with a clear reason; `pip-audit` and Dependabot watch the dependencies. Day 24:
+> four bugs found by using the app with failing providers and real memory limits are fixed (503s
+> instead of bare 500s, an indexer that fits its 2 GiB and survives documents that take hours, no
+> review of a half-visible document, working Dependabot updates), and the image is a quarter
+> smaller. Sprint 4 is done in code ([retro](docs/retros/sprint-4.md)); the live deployment and the
+> demo wait for the keys. Next: Sprint 5, day 25, the Qdrant backend
 > ([progress](docs/04-build-guide.md#week-4--azure--cicd-with-the-eval-gate)).
 
 ## Why it's interesting
@@ -67,6 +71,70 @@ names, phone numbers) **before** any text reaches an LLM.
   a boost for exact section matches such as `80C`, `194J` and `Circular 3/2025`.
 - **Multi-tenant.** Each client workspace gets its own Pinecone namespace, and every repository
   call is scoped to a workspace. There is also an append-only audit log.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  client[Client app / Swagger UI] -->|HTTPS + JWT| api[FastAPI API<br/>Container App]
+  hermes[Hermes agent] -->|MCP| mcp[TaxLens MCP server]
+  mcp -->|HTTPS + service JWT| api
+
+  api --> guard[Input guard<br/>PII mask + injection check]
+  guard --> graph[LangGraph router]
+  graph --> qa[Q&A path]
+  graph --> review[Review path]
+  graph --> calc[Tax calculator tool]
+
+  qa --> store[(Pinecone<br/>hybrid index<br/>namespace per workspace)]
+  review --> store
+  qa --> llm[LLM provider factory<br/>Gemini / Groq / Ollama]
+  review --> llm
+  calc --> llm
+
+  api -->|upload| blob[(Blob Storage)]
+  api -->|enqueue job| queue[[Storage Queue<br/>ingest-jobs]]
+  blob -. BlobCreated on public/ .-> eg[Event Grid] -.-> queue
+  queue --> job[Indexer<br/>Container Apps Job]
+  job -->|read file| blob
+  job -->|chunks + embeddings| store
+
+  api --> appdb[(Repository<br/>SQLite local / Cosmos DB cloud<br/>users, workspaces,<br/>documents, audit_log)]
+  job -->|status| appdb
+  api -. OTLP traces .-> phoenix[Arize Phoenix]
+  job -. OTLP traces .-> phoenix
+  kv[Key Vault] -. secrets via managed identity .-> api
+  kv -.-> job
+```
+
+A question is masked and checked for injection, routed, answered from retrieved sources only, and
+its citations are validated before anything is returned. Uploads are queued and indexed by a
+separate job, so a 1,000-page Act never blocks the API.
+[More: components, data model, decisions](docs/01-architecture.md).
+
+## Deployment on Azure (free tiers)
+
+> **Status:** scripted and tested, **not live yet**: the first real run waits for the Azure
+> subscription and the API keys ([#29](https://github.com/Sam15b/TaxLens/issues/29)).
+
+`infra/deploy.sh` creates everything below and is safe to re-run
+([runbook](docs/runbook.md)). Expected cost while idle: about ₹0.
+
+| Resource | Used for | Free tier |
+|---|---|---|
+| Container App `ca-taxlens-api` | The API, 1 CPU / 2 GiB, 0–1 replicas | Monthly free grant; nothing while idle |
+| Container Apps Job `caj-taxlens-indexer` | Indexing, started by queue messages | Same grant; runs only when there is work |
+| Cosmos DB for NoSQL | Users, workspaces, documents, audit log | 1,000 RU/s + 25 GB |
+| Storage account | Uploaded PDFs, `ingest-jobs` and `ingest-poison` queues | Pennies |
+| Event Grid | Bulk-loaded public PDFs → queue | Covers this volume |
+| Key Vault + managed identity | Secrets; the apps hold no keys | Pennies; identity free |
+| Pinecone Starter, GHCR | Vectors; the public Docker image | Free |
+
+**How CI deploys.** On a PR: lint, tests, the Cosmos emulator, secret scan, the eval gate, and the
+image built and run under its replica's limits. On `main` the image is pushed to GHCR as
+`sha-<commit>`, deployed over OIDC (no Azure secret in GitHub), and smoke-tested: `/ready`,
+`/health`, one `/ask`. If the eval gate fails, or is skipped because its keys aren't set, nothing
+is deployed. A rollback is one command, since tags are never reused.
 
 ## Stack (free tiers to start)
 

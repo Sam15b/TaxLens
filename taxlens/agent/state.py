@@ -34,6 +34,7 @@ class TaxLensState(TypedDict, total=False):
     masked_question: str  # set by input_guard; the only form of the question nodes can see
     document_id: str  # review mode: the document under review ...
     document_workspace_id: str  # ... and the workspace it is in (membership already checked)
+    expected_chunks: int  # review mode: how many chunks the document was indexed with
     document_type: str  # review mode: set by the review node
     summary: str  # review mode (masked)
     filters: SearchFilters | None

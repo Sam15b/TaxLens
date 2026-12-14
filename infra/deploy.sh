@@ -468,6 +468,7 @@ load_runtime() {
     VECTOR_BACKEND=pinecone
     "PINECONE_INDEX=$PINECONE_INDEX"
     PHOENIX_COLLECTOR_ENDPOINT=
+    EMBEDDING_THREADS=1 # = --cpu below: more threads than CPUs make embedding 2-3x slower
   )
 }
 
@@ -570,9 +571,9 @@ step_indexer() {
   # once. Each runs taxlens-indexer (the worker with --once: drain the queue, then exit), so idle
   # costs nothing. A job the worker fails on stays on the queue and comes back after its
   # visibility timeout (poison after 5 tries), so a failed execution isn't retried (limit 0).
-  # 3600 s leaves room for the biggest Act.
+  # 14400 s leaves room for the biggest Act: 2,035 chunks at 2-3 s each on one CPU.
   az containerapp job create -n "$INDEXER_JOB" -g "$RG" --environment "$CAE" \
-    --trigger-type Event --replica-timeout 3600 --replica-retry-limit 0 \
+    --trigger-type Event --replica-timeout 14400 --replica-retry-limit 0 \
     --replica-completion-count 1 --parallelism 1 \
     --min-executions 0 --max-executions 2 --polling-interval 30 \
     --scale-rule-name ingest-queue --scale-rule-type azure-queue \

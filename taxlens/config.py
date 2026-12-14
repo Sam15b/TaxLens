@@ -17,6 +17,7 @@ class Settings(BaseSettings):
 
     app_env: Literal["local", "ci", "prod"] = "local"
     log_level: str = "INFO"
+    warm_up: bool = False  # load the models when the API starts; the Docker image turns it on
 
     # ── LLM (free tiers: Gemini API, Groq; Ollama is local) ──────────
     llm_provider: Provider = "gemini"
@@ -36,6 +37,9 @@ class Settings(BaseSettings):
     embedding_dim: int = 384
     sparse_model: str = "prithivida/Splade_PP_en_v1"
     fastembed_cache_path: str = ".models"  # ONNX model files, downloaded on first use
+    # ONNX threads per model. None = one per core of the *host*, which a container limited to fewer
+    # CPUs spends fighting itself: set it to the CPU limit (infra/deploy.sh does).
+    embedding_threads: int | None = Field(default=None, ge=1)
 
     # ── Chunking (applied at ingestion: re-seed after changing) ──────
     chunk_size: int = 512  # tokens, including the contextual header
@@ -75,9 +79,9 @@ class Settings(BaseSettings):
     poison_queue: str = "ingest-poison"
     max_upload_mb: int = 25
     max_pdf_pages: int = 1500  # the longest real source, the Income-tax Act, 1961, has 1,098
-    # Seconds a received job stays hidden. Must exceed the slowest ingest (the big Act), or a
-    # second execution picks the same document up while the first is still on it.
-    worker_visibility_timeout: int = 900
+    # Seconds a received job stays hidden. The worker renews it while it runs, so this is only how
+    # long a failed or crashed job waits for its next attempt, not a limit on the work.
+    worker_visibility_timeout: int = Field(default=900, ge=30)
 
     # ── Auth ─────────────────────────────────────────────────────────
     jwt_secret: SecretStr = SecretStr("change-me")
