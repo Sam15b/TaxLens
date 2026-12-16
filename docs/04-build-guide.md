@@ -854,8 +854,10 @@ passes; merge to `main` deploys a new revision; uploading to `public/` triggers 
 
 ### Tasks
 
-- [ ] `retrieval/qdrant_store.py` and `retrieval/oracle_store.py`
-- [ ] `tests/integration/test_vector_store_contract.py` parametrised over all backends
+- [x] `retrieval/qdrant_store.py`
+- [ ] `retrieval/oracle_store.py`
+- [ ] `tests/integration/test_vector_store_contract.py` parametrised over all backends (Pinecone and
+      Qdrant so far; Oracle on day 26)
 - [ ] Backend benchmark: eval metrics + p50/p95 latency per backend → table in README
 - [ ] `mcp_server/server.py` + connect it to your Hermes agent
 - [ ] README: pitch, architecture diagram, eval results, screenshots (Swagger, Phoenix, CI gate),
@@ -863,6 +865,15 @@ passes; merge to `main` deploys a new revision; uploading to `public/` triggers 
 - [ ] Record a 2-minute demo video
 
 Details: [Extensions](09-extensions.md).
+
+> **Progress (2026-12-16):** Sprint 5 day 25 is done in code. `VECTOR_BACKEND=qdrant` works:
+> dense + BM25 (IDF on the server) in one collection, server-side RRF, a tenant payload index and
+> workspace-scoped point ids (docs/09 § 9.1). The Pinecone integration tests are now one contract
+> suite of 9 tests. It runs on Qdrant's in-process mode in every CI run (all pass with the real
+> models), on a `qdrant/qdrant:v1.20.4` server in CI's new `qdrant` job, and on Pinecone with
+> `-m integration`. Offline, Qdrant gets hit@5 0.879 at `k=8` on the CI subset (the
+> Pinecone-equivalent hybrid gets 0.909). Still to do (#29): the Pinecone run of the contract suite,
+> and the demo with cited answers from both backends, which needs the LLM and Pinecone keys.
 
 **Definition of done:** a fresh clone → `docker compose up` → seeded → cited answer in under 10
 minutes, following only the README.

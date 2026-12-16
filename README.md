@@ -56,8 +56,10 @@ names, phone numbers) **before** any text reaches an LLM.
 > instead of bare 500s, an indexer that fits its 2 GiB and survives documents that take hours, no
 > review of a half-visible document, working Dependabot updates), and the image is a quarter
 > smaller. Sprint 4 is done in code ([retro](docs/retros/sprint-4.md)); the live deployment and the
-> demo wait for the keys. Next: Sprint 5, day 25, the Qdrant backend
-> ([progress](docs/04-build-guide.md#week-4--azure--cicd-with-the-eval-gate)).
+> demo wait for the keys. Day 25: `VECTOR_BACKEND=qdrant` swaps in a Qdrant backend (dense + BM25,
+> RRF on the server), and one contract suite now tests Pinecone and Qdrant alike: in process on
+> every PR, against a real server in CI. Next: day 26, the Oracle backend
+> ([progress](docs/04-build-guide.md#week-5--extensions-and-polish)).
 
 ## Why it's interesting
 
