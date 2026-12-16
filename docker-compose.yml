@@ -61,7 +61,7 @@ services:
     volumes: [ollama:/root/.ollama]
 
   qdrant:
-    image: qdrant/qdrant
+    image: qdrant/qdrant:v1.20.4       # as CI's qdrant job; follow qdrant-client's minor version
     profiles: ["qdrant"]
     ports: ["6333:6333"]
 

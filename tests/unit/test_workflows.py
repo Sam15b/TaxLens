@@ -156,6 +156,25 @@ def test_dependabot_covers_python_and_actions_weekly() -> None:
         assert update["groups"]  # one PR, not one per package: each costs an eval run
 
 
+def test_lint_test_installs_the_extensions_extra(ci: dict[str, Any]) -> None:
+    """Otherwise the Qdrant unit and contract tests skip there without anyone noticing."""
+    step_running(ci["jobs"]["lint-test"], "uv sync --frozen --extra extensions")
+
+
+def test_the_qdrant_job_runs_a_server_of_the_clients_version(ci: dict[str, Any]) -> None:
+    job = ci["jobs"]["qdrant"]
+    step_running(job, "pytest -m qdrant")
+    image = job["services"]["qdrant"]["image"]
+    lock = tomllib.loads((WORKFLOWS.parents[1] / "uv.lock").read_text(encoding="utf-8"))
+    (client,) = [p["version"] for p in lock["package"] if p["name"] == "qdrant-client"]
+    assert image.startswith("qdrant/qdrant:v")
+    server = image.split(":v")[1]
+    # qdrant-client warns when the server's minor version is more than one away from its own.
+    assert server.split(".")[:2] == client.split(".")[:2], (image, client)
+    compose = (WORKFLOWS.parents[1] / "docker-compose.yml").read_text(encoding="utf-8")
+    assert f"image: {image}" in compose
+
+
 def test_requirements_txt_lists_what_pyproject_does() -> None:
     """Dependabot edits pyproject.toml and uv.lock only, so requirements.txt would drift."""
     root = WORKFLOWS.parents[1]
