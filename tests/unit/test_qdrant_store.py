@@ -20,6 +20,7 @@ from taxlens.config import settings  # noqa: E402
 from taxlens.retrieval import qdrant_store as qs  # noqa: E402
 from taxlens.retrieval.base import (  # noqa: E402
     ChunkRecord,
+    SearchFilters,
     VectorStoreUnavailableError,
     chunk_id,
 )
@@ -39,6 +40,9 @@ def words(texts: Sequence[str]) -> list[qs.Sparse]:
 class WordStore(qs.QdrantStore):
     def sparse(self, texts: Sequence[str]) -> list[qs.Sparse]:
         return words(texts)
+
+    def sparse_query(self, text: str) -> qs.Sparse:
+        return words([text])[0]
 
 
 @pytest.fixture
@@ -160,6 +164,148 @@ def test_document_chunks_pages_through_a_long_document(
     assert [h.chunk_id for h in found] == [chunk_id("doc", n) for n in range(10)]
 
 
+# ── search ─────────────────────────────────────────────────────────────────────
+
+
+def search(store: WordStore, q: str, vec: list[float], ws: list[str], **kw: Any) -> list[str]:
+    return [
+        h.chunk_id
+        for h in store.hybrid_search(query_text=q, query_vector=vec, workspace_ids=ws, **kw)
+    ]
+
+
+def test_the_filter_always_holds_the_workspaces_and_hides_suspicious_chunks() -> None:
+    flt = qs.to_qdrant_filter(["a", "b"], None)
+    assert flt.must == [
+        models.FieldCondition(key="workspace_id", match=models.MatchAny(any=["a", "b"])),
+        models.FieldCondition(key="suspicious", match=models.MatchValue(value=False)),
+    ]
+    every = qs.to_qdrant_filter(
+        ["a"],
+        SearchFilters(
+            doc_types=["act"],
+            act="GST",
+            sections=["9"],
+            issued_after=date(2025, 3, 15),
+            include_suspicious=True,
+        ),
+        sections=["80C"],
+    )
+    assert isinstance(every.must, list)
+    assert [c.key for c in every.must] == [  # type: ignore[union-attr]
+        "workspace_id",
+        "doc_type",
+        "act",
+        "section",
+        "issued_on",
+        "section",
+    ]
+    assert every.must[4].range == models.Range(gte=20250315)  # type: ignore[union-attr]
+
+
+def test_hits_carry_the_chunk_and_its_metadata(store: WordStore) -> None:
+    store.upsert(
+        [record("ws", "doc", 0, "fees for professional services", [1.0, 0, 0, 0], section="194J")]
+    )
+    (hit,) = store.hybrid_search(
+        query_text="professional fees", query_vector=[1.0, 0, 0, 0], workspace_ids=["ws"]
+    )
+    assert (hit.chunk_id, hit.document_id, hit.content) == (
+        "doc#00000",
+        "doc",
+        "fees for professional services",
+    )
+    assert hit.metadata["section"] == "194J" and hit.metadata["workspace_id"] == "ws"
+    assert "chunk_id" not in hit.metadata and "text" not in hit.metadata
+    assert hit.score > 0
+
+
+def test_search_reads_only_the_given_workspaces(store: WordStore) -> None:
+    store.upsert(
+        [
+            record("a", "doc", 0, "secret of a", [1.0, 0, 0, 0]),
+            record("b", "doc", 0, "rent of b", [0.9, 0.1, 0, 0]),
+        ]
+    )
+    assert search(store, "secret", [1.0, 0, 0, 0], ["b"]) == ["doc#00000"]
+    assert (
+        store.hybrid_search(query_text="secret", query_vector=[1.0, 0, 0, 0], workspace_ids=["b"])[
+            0
+        ].content
+        == "rent of b"
+    )
+    assert search(store, "secret", [1.0, 0, 0, 0], ["c"]) == []
+    both = store.hybrid_search(
+        query_text="secret", query_vector=[1.0, 0, 0, 0], workspace_ids=["a", "b", "a"]
+    )
+    assert [h.metadata["workspace_id"] for h in both] == ["a", "b"]
+
+
+def test_no_workspaces_means_no_hits_and_no_request() -> None:
+    s = WordStore(Down(), collection="c", dim=DIM)  # type: ignore[arg-type]
+    assert s.hybrid_search(query_text="q", query_vector=[1.0, 0, 0, 0], workspace_ids=[]) == []
+
+
+def test_keywords_outrank_a_closer_dense_vector(store: WordStore) -> None:
+    store.upsert(
+        [
+            record("ws", "doc", 0, "payments to contractors", [1.0, 0, 0, 0]),
+            record("ws", "doc", 1, "zoo exemption notification", [0.8, 0.6, 0, 0]),
+            record("ws", "doc", 2, "pure labour contracts", [0.6, 0.8, 0, 0]),
+        ]
+    )
+    # Dense ranks 0, 1, 2; only chunk 1 has the words. RRF: 1/62 + 1/61 beats 1/61.
+    assert search(store, "zoo exemption", [1.0, 0, 0, 0], ["ws"])[0] == "doc#00001"
+    # A query with no terms is dense only.
+    assert search(store, "", [1.0, 0, 0, 0], ["ws"]) == ["doc#00000", "doc#00001", "doc#00002"]
+
+
+def section_data(store: WordStore) -> None:
+    store.upsert(
+        [
+            record("ws", "act", 0, "what section about fees", [1.0, 0, 0, 0], section="194C"),
+            record("ws", "act", 1, "fees about contractors", [0.9, 0.44, 0, 0], section="194C"),
+            record("ws", "act", 2, "tds rates", [0, 0, 1.0, 0], section="194J"),
+        ]
+    )
+
+
+QUESTION = "what does section 194J say about fees"
+
+
+def test_naming_a_section_lifts_its_chunks_to_the_top(store: WordStore) -> None:
+    section_data(store)
+    # Hybrid alone ranks the 194J chunk last; RRF with the section-only list puts it first.
+    assert search(store, QUESTION, [1.0, 0, 0, 0], ["ws"])[0] == "act#00002"
+    store.section_boost = False
+    assert search(store, QUESTION, [1.0, 0, 0, 0], ["ws"])[-1] == "act#00002"
+
+
+def test_no_boost_when_the_filters_already_pick_sections(store: WordStore) -> None:
+    section_data(store)
+    only = SearchFilters(sections=["194C"])
+    assert search(store, QUESTION, [1.0, 0, 0, 0], ["ws"], filters=only) == [
+        "act#00000",
+        "act#00001",
+    ]
+
+
+def test_search_filters_apply(store: WordStore) -> None:
+    store.upsert(
+        [
+            record("ws", "d", 0, "old circular", [1.0, 0, 0, 0], issued_on=date(2020, 1, 1)),
+            record("ws", "d", 1, "new circular", [1.0, 0, 0, 0], issued_on=date(2025, 3, 15)),
+            record("ws", "d", 2, "flagged circular", [1.0, 0, 0, 0], suspicious=True),
+        ]
+    )
+    assert sorted(search(store, "circular", [1.0, 0, 0, 0], ["ws"])) == ["d#00000", "d#00001"]
+    since = SearchFilters(issued_after=date(2025, 3, 15))
+    assert search(store, "circular", [1.0, 0, 0, 0], ["ws"], filters=since) == ["d#00001"]
+    flagged = SearchFilters(include_suspicious=True)
+    assert len(search(store, "circular", [1.0, 0, 0, 0], ["ws"], filters=flagged)) == 3
+    assert len(search(store, "circular", [1.0, 0, 0, 0], ["ws"], k=1)) == 1
+
+
 # ── errors and settings ────────────────────────────────────────────────────────
 
 
@@ -180,6 +326,9 @@ class Down:
         lambda s: s.document_chunks(document_id="d", workspace_id="ws"),
         lambda s: s.document_count(document_id="d", workspace_id="ws"),
         lambda s: s.count("ws"),
+        lambda s: s.hybrid_search(
+            query_text="q", query_vector=[1.0, 0, 0, 0], workspace_ids=["ws"]
+        ),
     ],
 )
 def test_a_failing_server_becomes_vector_store_unavailable(call: Any) -> None:
@@ -197,6 +346,7 @@ def test_from_settings_builds_the_collection(monkeypatch: pytest.MonkeyPatch) ->
     s.ping()
 
 
+@pytest.mark.filterwarnings("ignore:Failed to obtain server version")
 def test_from_settings_reports_an_unreachable_server(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "qdrant_url", "http://127.0.0.1:9")  # nothing listens there
     with pytest.raises(VectorStoreUnavailableError):

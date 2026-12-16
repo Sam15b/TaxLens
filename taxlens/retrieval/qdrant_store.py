@@ -24,8 +24,15 @@ from typing import Any
 from qdrant_client import QdrantClient, models
 
 from taxlens.config import settings
-from taxlens.retrieval.base import ChunkRecord, SearchHit, VectorStoreUnavailableError
-from taxlens.retrieval.pinecone_filters import from_metadata, to_metadata
+from taxlens.retrieval.base import (
+    ChunkRecord,
+    SearchFilters,
+    SearchHit,
+    VectorStoreUnavailableError,
+)
+from taxlens.retrieval.fusion import RRF_K
+from taxlens.retrieval.pinecone_filters import date_to_int, from_metadata, to_metadata
+from taxlens.retrieval.query_parser import section_refs_in
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +40,7 @@ UNAVAILABLE = "The search index is unavailable right now; try again in a moment"
 DENSE, SPARSE = "dense", "bm25"
 UPSERT_BATCH = 128
 SCROLL_PAGE = 256
+BOOST_TOP_K = 10  # as in the Pinecone store
 # Keyword payload indexes: the tenant filter on every read, and the filters that select one
 # document (delete, review) or one section (the section boost).
 TENANT_FIELD = "workspace_id"
@@ -77,6 +85,42 @@ def _document_filter(document_id: str, workspace_id: str) -> models.Filter:
     return models.Filter(
         must=[_match(TENANT_FIELD, workspace_id), _match("document_id", document_id)]
     )
+
+
+def _any(key: str, values: Sequence[str]) -> models.FieldCondition:
+    return models.FieldCondition(key=key, match=models.MatchAny(any=list(values)))
+
+
+def to_qdrant_filter(
+    workspace_ids: Sequence[str], filters: SearchFilters | None, *, sections: Sequence[str] = ()
+) -> models.Filter:
+    """The workspaces (always) and the ``SearchFilters``, all of which must hold. Suspicious
+    chunks are left out unless asked for; ``issued_after`` is inclusive, as in Pinecone.
+    ``sections`` adds the section boost's condition."""
+    f = filters or SearchFilters()
+    must: list[models.Condition] = [_any(TENANT_FIELD, workspace_ids)]
+    if not f.include_suspicious:
+        must.append(_match("suspicious", False))
+    if f.doc_types is not None:
+        must.append(_any("doc_type", f.doc_types))
+    if f.act is not None:
+        must.append(_match("act", f.act))
+    if f.sections is not None:
+        must.append(_any("section", f.sections))
+    if f.issued_after is not None:
+        must.append(
+            models.FieldCondition(
+                key="issued_on", range=models.Range(gte=date_to_int(f.issued_after))
+            )
+        )
+    if sections:
+        must.append(_any("section", sections))
+    return models.Filter(must=must)
+
+
+def _rrf() -> models.RrfQuery:
+    """Server-side Reciprocal Rank Fusion with the same constant as ``fusion.rrf_fuse``."""
+    return models.RrfQuery(rrf=models.Rrf(k=RRF_K))
 
 
 @contextmanager
@@ -167,6 +211,12 @@ class QdrantStore:
 
         return embed_bm25(texts)
 
+    def sparse_query(self, text: str) -> Sparse:
+        """The query's BM25 terms (weight 1 each; the server applies the IDF)."""
+        from taxlens.llm.embeddings import embed_bm25_query
+
+        return embed_bm25_query(text)
+
     # ── writes ──────────────────────────────────────────────────────────────
 
     def upsert(self, chunks: Sequence[ChunkRecord]) -> None:
@@ -188,6 +238,55 @@ class QdrantStore:
                 self.client.upsert(self.collection, points=list(batch), wait=True)
 
     # ── reads ───────────────────────────────────────────────────────────────
+
+    def hybrid_search(
+        self,
+        *,
+        query_text: str,
+        query_vector: list[float],
+        workspace_ids: Sequence[str],
+        k: int = 8,
+        filters: SearchFilters | None = None,
+    ) -> list[SearchHit]:
+        """One ``query_points`` call: dense and BM25 prefetches fused by RRF on the server.
+
+        When the question names a section, that fused list is itself a prefetch, and a second
+        one, the same search limited to the named sections, is fused with it. That mirrors the
+        Pinecone store (RRF of the hybrid list and the boost list), so the boost gets half of the
+        vote rather than a third, and an exact section match lands near the top.
+        """
+        workspaces = list(dict.fromkeys(workspace_ids))
+        if not workspaces:
+            return []
+        flt = to_qdrant_filter(workspaces, filters)
+        sparse = self.sparse_query(query_text)
+        main = self._legs(query_vector, sparse, flt, limit=max(3 * k, 20))
+        refs = section_refs_in(query_text) if self.section_boost else []
+        if refs and not (filters and filters.sections):
+            in_section = to_qdrant_filter(workspaces, filters, sections=refs)
+            boost = self._legs(query_vector, sparse, in_section, limit=BOOST_TOP_K)
+            main = [
+                models.Prefetch(prefetch=main, query=_rrf(), limit=max(3 * k, 20)),
+                models.Prefetch(prefetch=boost, query=_rrf(), limit=BOOST_TOP_K),
+            ]
+        with _qdrant_call():
+            res = self.client.query_points(
+                self.collection, prefetch=main, query=_rrf(), limit=k, with_payload=True
+            )
+        return [_hit(p, p.score) for p in res.points]
+
+    @staticmethod
+    def _legs(
+        dense: list[float], sparse: Sparse, flt: models.Filter, *, limit: int
+    ) -> list[models.Prefetch]:
+        """The dense prefetch, plus the BM25 one unless the query has no terms (all stop
+        words)."""
+        legs = [models.Prefetch(query=list(dense), using=DENSE, filter=flt, limit=limit)]
+        if sparse["indices"]:
+            legs.append(
+                models.Prefetch(query=_sparse_vector(sparse), using=SPARSE, filter=flt, limit=limit)
+            )
+        return legs
 
     def document_chunks(self, *, document_id: str, workspace_id: str) -> list[SearchHit]:
         """Scroll the document's points (in that workspace only), then sort them by chunk id."""
