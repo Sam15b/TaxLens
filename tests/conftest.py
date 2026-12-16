@@ -95,8 +95,15 @@ def vector_store() -> FakeVectorStore:
 
 
 # ── Vector-store backends for tests/integration/test_vector_store_contract.py ──
-# A param's mark keeps it out of the default run: ``uv run pytest -m integration`` adds Pinecone.
-VECTOR_BACKENDS = [pytest.param("pinecone", marks=pytest.mark.integration)]
+# A param's mark keeps it out of the default run: ``uv run pytest -m integration`` adds Pinecone,
+# ``-m qdrant`` a Qdrant server (docker compose --profile qdrant up -d qdrant). ``qdrant-local``
+# is Qdrant's in-process mode: it runs everywhere the client is installed (--extra extensions).
+VECTOR_BACKENDS = [
+    "qdrant-local",
+    pytest.param("qdrant", marks=pytest.mark.qdrant),
+    pytest.param("pinecone", marks=pytest.mark.integration),
+]
+QDRANT_TEST_URL = os.environ.get("QDRANT_TEST_URL", "http://localhost:6333")
 
 
 @dataclass
@@ -130,7 +137,37 @@ def _pinecone_backend(cleanups: list[Callable[[], None]]) -> Backend:
     return Backend("pinecone", store, settle_seconds=90.0)  # serverless: eventually consistent
 
 
+def _qdrant_backend(location: str) -> Callable[[list[Callable[[], None]]], Backend]:
+    def build(cleanups: list[Callable[[], None]]) -> Backend:
+        pytest.importorskip("qdrant_client", reason="uv sync --extra extensions")
+        from qdrant_client import QdrantClient
+
+        from taxlens.config import settings
+        from taxlens.retrieval.qdrant_store import QdrantStore
+
+        if location != ":memory:":
+            try:
+                urllib.request.urlopen(f"{location}/readyz", timeout=3)  # noqa: S310 - test URL
+            except OSError:
+                pytest.skip(f"Qdrant not reachable at {location}")
+        client = QdrantClient(location=location)
+        collection = f"test-{uuid.uuid4().hex[:12]}"
+        store = QdrantStore(client, collection=collection, dim=settings.embedding_dim)
+        store.ensure_collection()
+
+        def drop() -> None:
+            client.delete_collection(collection)
+            client.close()
+
+        cleanups.append(drop)
+        return Backend("qdrant", store)  # consistent at once: upserts wait for the write
+
+    return build
+
+
 BACKEND_BUILDERS: dict[str, Callable[[list[Callable[[], None]]], Backend]] = {
+    "qdrant-local": _qdrant_backend(":memory:"),
+    "qdrant": _qdrant_backend(QDRANT_TEST_URL),
     "pinecone": _pinecone_backend,
 }
 

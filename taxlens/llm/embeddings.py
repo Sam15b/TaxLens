@@ -103,6 +103,14 @@ def embed_bm25(texts: Sequence[str]) -> list[Sparse]:
     ]
 
 
+def get_keyword_embedder() -> SparseTextEmbedding:
+    """The sparse model the configured ``VECTOR_BACKEND`` encodes with: BM25 for Qdrant, SPLADE
+    otherwise. Warm-up and ``/ready`` load this one, not both."""
+    if settings.vector_backend == "qdrant":
+        return get_bm25_embedder()
+    return get_sparse_embedder()
+
+
 def embed_bm25_query(text: str) -> Sparse:
     """The query side of BM25: weight 1 per distinct term (the IDF comes from the server). Empty
     when every word is a stop word."""

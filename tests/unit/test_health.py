@@ -226,5 +226,19 @@ def test_models_check_loads_both_models(monkeypatch: pytest.MonkeyPatch) -> None
     loaded: list[str] = []
     monkeypatch.setattr(embeddings, "get_embedder", lambda: loaded.append("dense"))
     monkeypatch.setattr(embeddings, "get_sparse_embedder", lambda: loaded.append("sparse"))
+    monkeypatch.setattr(embeddings, "get_bm25_embedder", lambda: loaded.append("bm25"))
     health_routes.check_models()
     assert loaded == ["dense", "sparse"]
+
+
+def test_models_check_loads_bm25_instead_for_qdrant(monkeypatch: pytest.MonkeyPatch) -> None:
+    from taxlens.config import settings
+    from taxlens.llm import embeddings
+
+    loaded: list[str] = []
+    monkeypatch.setattr(settings, "vector_backend", "qdrant")
+    monkeypatch.setattr(embeddings, "get_embedder", lambda: loaded.append("dense"))
+    monkeypatch.setattr(embeddings, "get_sparse_embedder", lambda: loaded.append("sparse"))
+    monkeypatch.setattr(embeddings, "get_bm25_embedder", lambda: loaded.append("bm25"))
+    health_routes.check_models()
+    assert loaded == ["dense", "bm25"]

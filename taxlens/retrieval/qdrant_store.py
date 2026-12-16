@@ -237,6 +237,26 @@ class QdrantStore:
             with _qdrant_call():
                 self.client.upsert(self.collection, points=list(batch), wait=True)
 
+    def delete_document(self, *, document_id: str, workspace_id: str) -> int:
+        """Delete the document's points (a ``document_id`` filter, in that workspace only);
+        returns how many there were."""
+        flt = _document_filter(document_id, workspace_id)
+        with _qdrant_call():
+            n = self.client.count(self.collection, count_filter=flt, exact=True).count
+            if n:
+                self.client.delete(
+                    self.collection, points_selector=models.FilterSelector(filter=flt), wait=True
+                )
+        return n
+
+    def delete_namespace(self, workspace_id: str) -> None:
+        """Delete every point of one workspace (the equivalent of a Pinecone namespace)."""
+        flt = models.Filter(must=[_match(TENANT_FIELD, workspace_id)])
+        with _qdrant_call():
+            self.client.delete(
+                self.collection, points_selector=models.FilterSelector(filter=flt), wait=True
+            )
+
     # ── reads ───────────────────────────────────────────────────────────────
 
     def hybrid_search(

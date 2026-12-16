@@ -351,3 +351,79 @@ def test_from_settings_reports_an_unreachable_server(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(settings, "qdrant_url", "http://127.0.0.1:9")  # nothing listens there
     with pytest.raises(VectorStoreUnavailableError):
         qs.QdrantStore.from_settings()
+
+
+# ── deletes ────────────────────────────────────────────────────────────────────
+
+
+def test_delete_document_removes_its_chunks_in_that_workspace_only(store: WordStore) -> None:
+    store.upsert(
+        [
+            *[record("ws", "doc", n, f"chunk {n}", [1.0, n, 0, 0]) for n in range(3)],
+            record("ws", "keep", 0, "kept", [1.0, 0, 0, 0]),
+            record("other", "doc", 0, "same id elsewhere", [1.0, 0, 0, 0]),
+        ]
+    )
+    assert store.delete_document(document_id="doc", workspace_id="ws") == 3
+    assert store.document_chunks(document_id="doc", workspace_id="ws") == []
+    assert store.count("ws") == 1 and store.count("other") == 1
+    assert store.delete_document(document_id="doc", workspace_id="ws") == 0
+
+
+def test_delete_namespace_removes_one_workspace(store: WordStore) -> None:
+    store.upsert(
+        [
+            record("a", "doc", 0, "of a", [1.0, 0, 0, 0]),
+            record("b", "doc", 0, "of b", [1.0, 0, 0, 0]),
+        ]
+    )
+    store.delete_namespace("a")
+    assert store.count("a") == 0 and store.count("b") == 1
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda s: s.delete_document(document_id="d", workspace_id="ws"),
+        lambda s: s.delete_namespace("ws"),
+    ],
+)
+def test_a_failing_server_during_a_delete_becomes_unavailable(call: Any) -> None:
+    with pytest.raises(VectorStoreUnavailableError):
+        call(WordStore(Down(), collection="c", dim=DIM))  # type: ignore[arg-type]
+
+
+# ── factory ────────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def qdrant_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    from taxlens.retrieval.factory import get_vector_store
+
+    monkeypatch.setattr(settings, "vector_backend", "qdrant")
+    monkeypatch.setattr(settings, "qdrant_url", ":memory:")
+    get_vector_store.cache_clear()
+    yield
+    get_vector_store.cache_clear()
+
+
+@pytest.mark.usefixtures("qdrant_settings")
+def test_the_factory_builds_a_qdrant_store() -> None:
+    from taxlens.retrieval.factory import get_vector_store
+
+    store = get_vector_store()
+    assert isinstance(store, qs.QdrantStore)
+    assert store.collection == settings.qdrant_collection
+    assert store.section_boost is settings.section_boost
+
+
+@pytest.mark.usefixtures("qdrant_settings")
+def test_the_factory_says_how_to_install_the_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    from taxlens.retrieval.factory import get_vector_store
+
+    monkeypatch.setitem(sys.modules, "qdrant_client", None)  # as if it weren't installed
+    monkeypatch.delitem(sys.modules, "taxlens.retrieval.qdrant_store")
+    with pytest.raises(RuntimeError, match="uv sync --extra extensions"):
+        get_vector_store()
