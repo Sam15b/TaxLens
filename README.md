@@ -69,6 +69,9 @@ names, phone numbers) **before** any text reaches an LLM.
   before anything is traced.
 - **Hybrid retrieval.** Pinecone combines dense (BGE) and sparse (SPLADE) vectors, with
   a boost for exact section matches such as `80C`, `194J` and `Circular 3/2025`.
+- **One contract, several vector stores.** `VECTOR_BACKEND=qdrant` swaps in Qdrant (dense + BM25,
+  fused by RRF on the server). The same contract tests run on both backends
+  ([how they differ](docs/09-extensions.md#qdrant-backend-built-on-day-25)).
 - **Multi-tenant.** Each client workspace gets its own Pinecone namespace, and every repository
   call is scoped to a workspace. There is also an append-only audit log.
 
@@ -145,7 +148,7 @@ is deployed. A rollback is one command, since tags are never reused.
 | Ingestion | LlamaIndex, PyMuPDF, section-aware chunking |
 | LLMs | Gemini API (primary), Groq (fallback), Ollama (local Llama) |
 | Embeddings | FastEmbed, run locally: `bge-small-en-v1.5` (dense) + SPLADE (sparse) |
-| Vector DB | Pinecone serverless (Starter plan), one namespace per workspace |
+| Vector DB | Pinecone serverless (Starter plan), one namespace per workspace; Qdrant (dense + BM25) as a second backend |
 | App data | SQLite (local/CI) and Azure Cosmos DB (free tier), behind a `Repository` interface |
 | Async indexing | Azure Storage Queue → Container Apps Job |
 | Hosting / secrets | Azure Container Apps, Key Vault, managed identity |

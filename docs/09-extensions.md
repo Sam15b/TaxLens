@@ -22,9 +22,9 @@ def get_vector_store() -> VectorStore:
         case "pinecone":
             from taxlens.retrieval.pinecone_store import PineconeStore
             return PineconeStore(settings.pinecone_index, alpha=settings.hybrid_alpha)
-        case "qdrant":
+        case "qdrant":                            # needs: uv sync --extra extensions
             from taxlens.retrieval.qdrant_store import QdrantStore
-            return QdrantStore(settings.qdrant_url)
+            return QdrantStore.from_settings()    # creates the collection on first use
         case "oracle":
             from taxlens.retrieval.oracle_store import OracleStore
             return OracleStore(settings.oracle_dsn, settings.oracle_user,
@@ -39,6 +39,8 @@ def get_vector_store() -> VectorStore:
 import pytest
 from taxlens.retrieval.base import SearchFilters
 
+# The real list is VECTOR_BACKENDS in tests/conftest.py: "qdrant-local" (in-process, every run),
+# "qdrant" (-m qdrant, a server) and "pinecone" (-m integration, needs the key).
 BACKENDS = ["pinecone", "qdrant", "oracle"]
 
 @pytest.fixture(params=BACKENDS)
@@ -65,49 +67,72 @@ def test_filters_doc_type_and_issued_after(store, make_chunk): ...
 This gives you a concrete interview story: "I defined the contract once, and three very different
 databases pass the same tests."
 
-### Qdrant sketch
+### Qdrant backend (built on day 25)
 
-```python
-# taxlens/retrieval/qdrant_store.py (key parts)
-from fastembed import SparseTextEmbedding
-from qdrant_client import QdrantClient, models
+`taxlens/retrieval/qdrant_store.py`. It passes the contract suite in Qdrant's in-process mode on
+every CI run and against a real server in CI's `qdrant` job.
 
-class QdrantStore:
-    COLLECTION = "chunks"
+**Run it locally**
 
-    def __init__(self, url: str):
-        self.client = QdrantClient(url=url)
-        self.bm25 = SparseTextEmbedding("Qdrant/bm25")
-        if not self.client.collection_exists(self.COLLECTION):
-            self.client.create_collection(
-                self.COLLECTION,
-                vectors_config={"dense": models.VectorParams(size=384, distance=models.Distance.COSINE)},
-                sparse_vectors_config={"bm25": models.SparseVectorParams(modifier=models.Modifier.IDF)},
-            )
-            self.client.create_payload_index(self.COLLECTION, "workspace_id",
-                                             models.PayloadSchemaType.KEYWORD)
-
-    def hybrid_search(self, *, query_text, query_vector, workspace_ids, k=8, filters=None):
-        ws = models.Filter(must=[models.FieldCondition(
-            key="workspace_id", match=models.MatchAny(any=list(workspace_ids)))])
-        sparse = next(self.bm25.query_embed(query_text))
-        res = self.client.query_points(
-            self.COLLECTION,
-            prefetch=[
-                models.Prefetch(query=query_vector, using="dense", limit=40, filter=ws),
-                models.Prefetch(query=models.SparseVector(indices=sparse.indices.tolist(),
-                                                          values=sparse.values.tolist()),
-                                using="bm25", limit=40, filter=ws),
-            ],
-            query=models.FusionQuery(fusion=models.Fusion.RRF),
-            limit=k, with_payload=True,
-        )
-        return [to_hit(p) for p in res.points]
+```powershell
+uv sync --extra extensions                       # qdrant-client (not in the Docker image)
+docker compose --profile qdrant up -d qdrant     # qdrant/qdrant:v1.20.4 on :6333
+$env:VECTOR_BACKEND = "qdrant"                   # or VECTOR_BACKEND=qdrant in .env
+uv run python -m scripts.seed_index data/raw --only cbdt-circular-2025-03
+uv run pytest -m qdrant                          # the contract suite on that server
 ```
 
-Add `qdrant-client` with `uv add qdrant-client`. Qdrant point ids must be UUIDs or integers, but
-chunk ids are `{document_id}#{chunk_no}` (the Pinecone format). Use `uuid5(NAMESPACE_URL, chunk_id)`
-as the point id and keep the original `chunk_id` in the payload.
+The collection (`QDRANT_COLLECTION`, default `taxlens-chunks`) and its payload indexes are created
+on first use. `QDRANT_URL=:memory:` runs Qdrant inside the process, with no server and nothing kept.
+That's enough for tests and a quick look, but not for the API and the worker, which are separate
+processes. `QDRANT_API_KEY` is only needed for Qdrant Cloud (its free tier is a 1 GB cluster).
+Switch back with `VECTOR_BACKEND=pinecone`. Each backend keeps its own index, so the corpus has to be
+seeded into each one you use.
+
+**How it's built**
+
+- One collection holds every workspace. Every read filters on `workspace_id` (a `MatchAny` on the
+  workspaces the caller may see), which has a keyword payload index with `is_tenant=true`.
+  `document_id` and `section` have keyword indexes too.
+- Named vectors: `dense` (the shared BGE vector, 384 dimensions, cosine) and `bm25`, a sparse vector
+  with the `IDF` modifier. FastEmbed's `Qdrant/bm25` (`QDRANT_SPARSE_MODEL`) gives the BM25
+  term-frequency part locally, and the server adds the IDF from the collection's own statistics.
+- Point id = `uuid5(NAMESPACE_URL, "<workspace_id>/<chunk_id>")`, and `chunk_id` stays in the
+  payload. The workspace is part of the id because chunk ids are unique only within a workspace.
+  Without it, one tenant's upsert could overwrite another tenant's chunk with the same id. The
+  contract suite has a test for that case.
+- `hybrid_search` is one `query_points` call. The dense and BM25 prefetches are fused on the server
+  with `RrfQuery(rrf=Rrf(k=60))`, the constant `fusion.rrf_fuse` uses. When the question names a
+  section, that fused list becomes one prefetch and the same search restricted to the named
+  sections becomes a second, and the two are fused again. This mirrors the Pinecone store (RRF of
+  the hybrid list and the boost list). As a flat third prefetch, the boost would get a third of the
+  vote instead of half, and the named section would no longer reach the top.
+- Upserts use `wait=True`, so a chunk is searchable as soon as `upsert` returns, and
+  `document_count` is exact. Deletes use a filter: `document_id` + `workspace_id` for a document,
+  `workspace_id` alone for a workspace.
+- With `VECTOR_BACKEND=qdrant`, the warm-up and `/ready` load BM25 instead of SPLADE.
+
+**Pinecone vs Qdrant**
+
+| | Pinecone (primary) | Qdrant |
+|---|---|---|
+| Hosting | Managed serverless (Starter plan, us-east-1) | Self-hosted container, or Qdrant Cloud |
+| Keyword side | SPLADE, a learned sparse model (~1 GB of RAM at batch 1) | BM25, a tokenizer and stemmer (a few MB), IDF on the server |
+| Fusion | `alpha·dense + (1 − alpha)·sparse` in one dotproduct query; RRF only for the section boost | RRF on ranks, in the server (no `alpha` to tune) |
+| Tenancy | A namespace per workspace | One collection, a tenant payload index and a filter on every query |
+| Consistency | Eventual: writes become visible after a few seconds | `wait=True`: visible when the call returns |
+| Cost | Free up to the Starter limits | Free locally; you run and back up the server yourself |
+
+RRF ignores score magnitudes, so a very confident dense match counts no more than a weak one at the
+same rank. `alpha` keeps that information, but it has to be tuned (docs/experiments/). BM25 matches
+only words that appear in the text, while SPLADE also adds related terms. In return, BM25 is cheap
+enough that the indexer needs far less memory.
+
+An offline check on the CI corpus (1,600 chunks with the same cached BGE vectors) and the 41-question
+CI subset gave these retrieval-only scores at `k=8`: hit@5 **0.879** and MRR 0.742 for Qdrant in
+process. On the same data, the Pinecone-equivalent hybrid scores 0.909 and dense only 0.79 (the gate's
+floor is 0.85). At `k=1` Qdrant gets 0.606. The full comparison, with answer metrics and latency
+per backend, is day 27's benchmark below.
 
 ### Oracle sketch
 
