@@ -4,6 +4,9 @@
 SQLite and the Cosmos repository on an in-memory fake run everywhere; ``cosmos`` (the real
 emulator: ``docker compose --profile cosmos up -d cosmos``, then ``uv run pytest -m cosmos``) is
 skipped when the emulator isn't reachable.
+
+``backend_factory`` does the same for the VectorStore backends (tests/integration/
+test_vector_store_contract.py): each one skips when its service or key is missing.
 """
 
 import os
@@ -11,6 +14,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +92,101 @@ def repo(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Repository]
 @pytest.fixture
 def vector_store() -> FakeVectorStore:
     return FakeVectorStore()
+
+
+# ── Vector-store backends for tests/integration/test_vector_store_contract.py ──
+# A param's mark keeps it out of the default run: ``uv run pytest -m integration`` adds Pinecone,
+# ``-m qdrant`` a Qdrant server (docker compose --profile qdrant up -d qdrant). ``qdrant-local``
+# is Qdrant's in-process mode: it runs everywhere the client is installed (--extra extensions).
+VECTOR_BACKENDS = [
+    "qdrant-local",
+    pytest.param("qdrant", marks=pytest.mark.qdrant),
+    pytest.param("pinecone", marks=pytest.mark.integration),
+]
+QDRANT_TEST_URL = os.environ.get("QDRANT_TEST_URL", "http://localhost:6333")
+
+
+@dataclass
+class Backend:
+    """A store on throwaway storage. ``settle_seconds``: how long a write may take to show up in
+    reads (0 for a store that is consistent at once)."""
+
+    name: str
+    store: Any
+    settle_seconds: float = 0.0
+
+
+def _pinecone_backend(cleanups: list[Callable[[], None]]) -> Backend:
+    from scripts.cleanup_pinecone import cleanup
+    from taxlens.config import settings
+    from taxlens.retrieval.pinecone_store import PineconeStore
+
+    if settings.pinecone_api_key is None:
+        pytest.skip("PINECONE_API_KEY not set")
+    old_prefix = settings.pinecone_namespace_prefix
+    prefix = f"test-{uuid.uuid4().hex[:8]}-"
+    settings.pinecone_namespace_prefix = prefix
+    store = PineconeStore.from_settings()
+
+    def drop() -> None:
+        settings.pinecone_namespace_prefix = prefix
+        cleanup(store.index, prefix)
+        settings.pinecone_namespace_prefix = old_prefix
+
+    cleanups.append(drop)
+    return Backend("pinecone", store, settle_seconds=90.0)  # serverless: eventually consistent
+
+
+def _qdrant_backend(location: str) -> Callable[[list[Callable[[], None]]], Backend]:
+    def build(cleanups: list[Callable[[], None]]) -> Backend:
+        pytest.importorskip("qdrant_client", reason="uv sync --extra extensions")
+        from qdrant_client import QdrantClient
+
+        from taxlens.config import settings
+        from taxlens.retrieval.qdrant_store import QdrantStore
+
+        if location != ":memory:":
+            try:
+                urllib.request.urlopen(f"{location}/readyz", timeout=3)  # noqa: S310 - test URL
+            except OSError:
+                pytest.skip(f"Qdrant not reachable at {location}")
+        client = QdrantClient(location=location)
+        collection = f"test-{uuid.uuid4().hex[:12]}"
+        store = QdrantStore(client, collection=collection, dim=settings.embedding_dim)
+        store.ensure_collection()
+
+        def drop() -> None:
+            client.delete_collection(collection)
+            client.close()
+
+        cleanups.append(drop)
+        return Backend("qdrant", store)  # consistent at once: upserts wait for the write
+
+    return build
+
+
+BACKEND_BUILDERS: dict[str, Callable[[list[Callable[[], None]]], Backend]] = {
+    "qdrant-local": _qdrant_backend(":memory:"),
+    "qdrant": _qdrant_backend(QDRANT_TEST_URL),
+    "pinecone": _pinecone_backend,
+}
+
+
+@pytest.fixture(scope="module")
+def backend_factory() -> Iterator[Callable[[str], Backend]]:
+    """``backend_factory(name)``: that backend, built once per module on throwaway storage, or a
+    skip when its service or key is missing. Everything it stored is deleted after the module."""
+    built: dict[str, Backend] = {}
+    cleanups: list[Callable[[], None]] = []
+
+    def make(name: str) -> Backend:
+        if name not in built:
+            built[name] = BACKEND_BUILDERS[name](cleanups)
+        return built[name]
+
+    yield make
+    for drop in reversed(cleanups):
+        drop()
 
 
 # ── API fixtures: a real app on a throwaway SQLite repository ─────────

@@ -1,4 +1,4 @@
-# Lint + tests, secret scanning, the Cosmos contract tests, the eval gate and the image on every
+# Lint + tests, secret scanning, the Cosmos and Qdrant contract tests, the eval gate and the image on every
 # PR. On main the image is pushed to GHCR, deployed to Azure Container Apps and smoke-tested once
 # the eval gate has passed. The pipeline is described in docs/08-deployment-cicd.md § 8.4.
 name: ci
@@ -29,7 +29,9 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-      - run: uv sync --frozen          # exact versions from uv.lock
+      # Exact versions from uv.lock; the extensions extra brings qdrant-client, so the Qdrant unit
+      # tests and the in-process (qdrant-local) contract tests run here too.
+      - run: uv sync --frozen --extra extensions
       - uses: actions/cache@v4         # FastEmbed ONNX models for the `slow` tests
         with:
           path: .models
@@ -74,6 +76,38 @@ jobs:
           cat audit.log audit.md
           echo "::warning::pip-audit: $(tail -n 1 audit.log) (table in the job summary; not blocking)"
           { echo "### pip-audit (not blocking)"; echo; cat audit.log; echo; cat audit.md; } >> "$GITHUB_STEP_SUMMARY"
+
+  # Vector-store contract tests on a real Qdrant server (a throwaway collection per run): what the
+  # in-process mode in lint-test can't show, such as the payload indexes and server-side RRF. The
+  # image tag follows qdrant-client's version in uv.lock (tests/unit/test_workflows.py checks it).
+  qdrant:
+    runs-on: ubuntu-latest
+    services:
+      qdrant:
+        image: qdrant/qdrant:v1.20.4
+        ports: ["6333:6333"]
+    env:
+      APP_ENV: ci
+      PHOENIX_COLLECTOR_ENDPOINT: ""
+      QDRANT_TEST_URL: http://localhost:6333
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --extra extensions
+      - uses: actions/cache@v4         # FastEmbed ONNX models (BGE + BM25)
+        with:
+          path: .models
+          key: fastembed-${{ hashFiles('taxlens/config.py') }}
+      - name: Wait for Qdrant
+        run: |
+          for _ in $(seq 1 30); do
+            if curl -fsS http://localhost:6333/readyz; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - run: uv run pytest -m qdrant -v
 
   # Repository contract tests on the Cosmos DB Linux emulator (HTTP, a throwaway database per test).
   cosmos:

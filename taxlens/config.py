@@ -57,7 +57,12 @@ class Settings(BaseSettings):
     hybrid_alpha: float = 0.5  # 1 = dense only, 0 = sparse only
     retrieval_k: int = 8
     section_boost: bool = True  # second, section-filtered query merged by RRF
+    # Qdrant (docs/09-extensions.md § 9.1): a server URL, or ":memory:" for the in-process mode
+    # (one process only, nothing kept: tests and quick demos).
     qdrant_url: str = "http://localhost:6333"
+    qdrant_api_key: SecretStr | None = None  # Qdrant Cloud only; a local server has none
+    qdrant_collection: str = "taxlens-chunks"
+    qdrant_sparse_model: str = "Qdrant/bm25"  # term frequencies here, IDF on the server
     oracle_dsn: str = "localhost:1521/FREEPDB1"
     oracle_user: str = "taxlens"
     oracle_password: SecretStr = SecretStr("taxlens")

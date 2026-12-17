@@ -96,8 +96,9 @@ testpaths = ["tests"]
 markers = [
     "integration: needs Azurite and a Pinecone API key (uses a throwaway namespace)",
     "cosmos: needs the Cosmos DB emulator (docker compose --profile cosmos up -d)",
+    "qdrant: needs a Qdrant server (docker compose --profile qdrant up -d qdrant)",
     "eval: calls real LLMs; run only in the eval job",
     "slow: loads a local ONNX model (downloaded to .models/ on first use)",
 ]
-addopts = "-m 'not eval and not integration and not cosmos' --import-mode=importlib"
+addopts = "-m 'not eval and not integration and not cosmos and not qdrant' --import-mode=importlib"
 asyncio_default_fixture_loop_scope = "function"

@@ -72,11 +72,11 @@ def check_blob() -> None:
 
 
 def check_models() -> None:
-    from taxlens.llm.embeddings import get_embedder, get_sparse_embedder
+    from taxlens.llm.embeddings import get_embedder, get_keyword_embedder
     from taxlens.security.pii import get_masker
 
     get_embedder()
-    get_sparse_embedder()
+    get_keyword_embedder()  # SPLADE, or BM25 with VECTOR_BACKEND=qdrant
     get_masker()  # every /ask and /redact needs it
 
 

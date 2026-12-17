@@ -56,8 +56,10 @@ names, phone numbers) **before** any text reaches an LLM.
 > instead of bare 500s, an indexer that fits its 2 GiB and survives documents that take hours, no
 > review of a half-visible document, working Dependabot updates), and the image is a quarter
 > smaller. Sprint 4 is done in code ([retro](docs/retros/sprint-4.md)); the live deployment and the
-> demo wait for the keys. Next: Sprint 5, day 25, the Qdrant backend
-> ([progress](docs/04-build-guide.md#week-4--azure--cicd-with-the-eval-gate)).
+> demo wait for the keys. Day 25: `VECTOR_BACKEND=qdrant` swaps in a Qdrant backend (dense + BM25,
+> RRF on the server), and one contract suite now tests Pinecone and Qdrant alike: in process on
+> every PR, against a real server in CI. Next: day 26, the Oracle backend
+> ([progress](docs/04-build-guide.md#week-5--extensions-and-polish)).
 
 ## Why it's interesting
 
@@ -69,6 +71,9 @@ names, phone numbers) **before** any text reaches an LLM.
   before anything is traced.
 - **Hybrid retrieval.** Pinecone combines dense (BGE) and sparse (SPLADE) vectors, with
   a boost for exact section matches such as `80C`, `194J` and `Circular 3/2025`.
+- **One contract, several vector stores.** `VECTOR_BACKEND=qdrant` swaps in Qdrant (dense + BM25,
+  fused by RRF on the server). The same contract tests run on both backends
+  ([how they differ](docs/09-extensions.md#qdrant-backend-built-on-day-25)).
 - **Multi-tenant.** Each client workspace gets its own Pinecone namespace, and every repository
   call is scoped to a workspace. There is also an append-only audit log.
 
@@ -145,7 +150,7 @@ is deployed. A rollback is one command, since tags are never reused.
 | Ingestion | LlamaIndex, PyMuPDF, section-aware chunking |
 | LLMs | Gemini API (primary), Groq (fallback), Ollama (local Llama) |
 | Embeddings | FastEmbed, run locally: `bge-small-en-v1.5` (dense) + SPLADE (sparse) |
-| Vector DB | Pinecone serverless (Starter plan), one namespace per workspace |
+| Vector DB | Pinecone serverless (Starter plan), one namespace per workspace; Qdrant (dense + BM25) as a second backend |
 | App data | SQLite (local/CI) and Azure Cosmos DB (free tier), behind a `Repository` interface |
 | Async indexing | Azure Storage Queue → Container Apps Job |
 | Hosting / secrets | Azure Container Apps, Key Vault, managed identity |

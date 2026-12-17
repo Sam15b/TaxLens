@@ -6,7 +6,8 @@ unit vectors are cosine similarities. See docs/01-architecture.md § 1.3 A.
 
 Queries go through ``query_embed``, which applies the model's query instruction if it has one.
 Passages go through ``passage_embed``. The sparse side (SPLADE) is here too, so the Pinecone store
-and the local hybrid store used by the experiments encode text the same way.
+and the local hybrid store used by the experiments encode text the same way, and so is the BM25
+model of the Qdrant backend.
 """
 
 import math
@@ -78,3 +79,40 @@ def embed_sparse(texts: Sequence[str]) -> list[Sparse]:
         {"indices": e.indices.tolist(), "values": e.values.tolist()}
         for e in get_sparse_embedder().embed(list(texts), batch_size=SPARSE_BATCH)
     ]
+
+
+@load_once
+def get_bm25_embedder() -> SparseTextEmbedding:
+    """BM25 for the Qdrant backend (``QDRANT_SPARSE_MODEL``): a tokenizer and stemmer, no network
+    weights. Passages get BM25 term-frequency weights; the collection's IDF modifier adds the IDF
+    on the server, so the weights stay right as the corpus grows."""
+    return SparseTextEmbedding(
+        settings.qdrant_sparse_model,
+        cache_dir=settings.fastembed_cache_path,
+        threads=settings.embedding_threads,
+    )
+
+
+def embed_bm25(texts: Sequence[str]) -> list[Sparse]:
+    """BM25 passage vectors (term ids are hashes of the stemmed tokens)."""
+    if not texts:
+        return []
+    return [
+        {"indices": e.indices.tolist(), "values": e.values.tolist()}
+        for e in get_bm25_embedder().embed(list(texts), batch_size=BATCH_SIZE)
+    ]
+
+
+def get_keyword_embedder() -> SparseTextEmbedding:
+    """The sparse model the configured ``VECTOR_BACKEND`` encodes with: BM25 for Qdrant, SPLADE
+    otherwise. Warm-up and ``/ready`` load this one, not both."""
+    if settings.vector_backend == "qdrant":
+        return get_bm25_embedder()
+    return get_sparse_embedder()
+
+
+def embed_bm25_query(text: str) -> Sparse:
+    """The query side of BM25: weight 1 per distinct term (the IDF comes from the server). Empty
+    when every word is a stop word."""
+    e = next(iter(get_bm25_embedder().query_embed(text)))
+    return {"indices": e.indices.tolist(), "values": e.values.tolist()}

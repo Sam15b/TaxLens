@@ -73,7 +73,7 @@ TaxLens/
 │   │   ├── query_parser.py     # pulls "80C", "Circular 3/2025" out of the question
 │   │   ├── pinecone_store.py   # primary backend: dense + SPLADE hybrid, namespaces
 │   │   ├── pinecone_filters.py # SearchFilters -> Pinecone metadata filter dict
-│   │   ├── qdrant_store.py     # extension (week 5)
+│   │   ├── qdrant_store.py     # extension: dense + BM25, server-side RRF (day 25)
 │   │   └── oracle_store.py     # extension (week 5)
 │   │
 │   ├── llm/
