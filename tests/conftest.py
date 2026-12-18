@@ -96,14 +96,18 @@ def vector_store() -> FakeVectorStore:
 
 # ── Vector-store backends for tests/integration/test_vector_store_contract.py ──
 # A param's mark keeps it out of the default run: ``uv run pytest -m integration`` adds Pinecone,
-# ``-m qdrant`` a Qdrant server (docker compose --profile qdrant up -d qdrant). ``qdrant-local``
-# is Qdrant's in-process mode: it runs everywhere the client is installed (--extra extensions).
+# ``-m qdrant`` a Qdrant server (docker compose --profile qdrant up -d qdrant), ``-m oracle``
+# Oracle Database Free (docker compose --profile oracle up -d oracle). ``qdrant-local`` is
+# Qdrant's in-process mode: it runs everywhere the client is installed (--extra extensions).
 VECTOR_BACKENDS = [
     "qdrant-local",
     pytest.param("qdrant", marks=pytest.mark.qdrant),
     pytest.param("pinecone", marks=pytest.mark.integration),
 ]
 QDRANT_TEST_URL = os.environ.get("QDRANT_TEST_URL", "http://localhost:6333")
+# The docker-compose container's app user (CI's oracle job sets its own password).
+ORACLE_TEST_DSN = os.environ.get("ORACLE_TEST_DSN", "localhost:1521/FREEPDB1")
+ORACLE_TEST_USER = os.environ.get("ORACLE_TEST_USER", "taxlens")
 
 
 @dataclass
@@ -163,6 +167,27 @@ def _qdrant_backend(location: str) -> Callable[[list[Callable[[], None]]], Backe
         return Backend("qdrant", store)  # consistent at once: upserts wait for the write
 
     return build
+
+
+def oracle_test_pool() -> Any:
+    """A small pool on the test database, or a skip when it isn't reachable."""
+    oracledb = pytest.importorskip("oracledb", reason="uv sync --extra extensions")
+    from taxlens.config import settings
+
+    password = os.environ.get("ORACLE_TEST_PASSWORD") or settings.oracle_password.get_secret_value()
+    try:
+        pool = oracledb.create_pool(
+            user=ORACLE_TEST_USER, password=password, dsn=ORACLE_TEST_DSN, min=1, max=2
+        )
+    except oracledb.Error as exc:
+        pytest.skip(f"Oracle not reachable at {ORACLE_TEST_DSN}: {exc}")
+    return pool
+
+
+def drop_oracle_table(pool: Any, table: str) -> None:
+    """Drop a throwaway table; its vector and Oracle Text indexes go with it."""
+    with pool.acquire() as conn, conn.cursor() as cur:
+        cur.execute(f"DROP TABLE {table} PURGE")
 
 
 BACKEND_BUILDERS: dict[str, Callable[[list[Callable[[], None]]], Backend]] = {
