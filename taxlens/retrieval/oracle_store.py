@@ -284,6 +284,8 @@ def _statements(table: str) -> dict[str, str]:
         "document_count": (
             f"SELECT COUNT(*) FROM {table} WHERE workspace_id = :w AND document_id = :d"  # noqa: S608
         ),
+        "delete_document": f"DELETE FROM {table} WHERE workspace_id = :w AND document_id = :d",  # noqa: S608
+        "delete_workspace": f"DELETE FROM {table} WHERE workspace_id = :w",  # noqa: S608
         "count": f"SELECT COUNT(*) FROM {table} WHERE workspace_id = :w",  # noqa: S608
         "ping": f"SELECT COUNT(*) FROM {table} WHERE 1 = 0",  # noqa: S608
     }
@@ -380,6 +382,21 @@ class OracleStore:
                 )
                 cur.executemany(self.sql["merge"], list(batch))
             conn.commit()
+
+    def delete_document(self, *, document_id: str, workspace_id: str) -> int:
+        """Delete the document's rows (in that workspace only); returns how many there were."""
+        return self._delete(self.sql["delete_document"], w=workspace_id, d=document_id)
+
+    def delete_namespace(self, workspace_id: str) -> None:
+        """Delete every row of one workspace (the equivalent of a Pinecone namespace)."""
+        self._delete(self.sql["delete_workspace"], w=workspace_id)
+
+    def _delete(self, sql: str, **binds: str) -> int:
+        with _oracle_call(), self.pool.acquire() as conn, conn.cursor() as cur:
+            cur.execute(sql, binds)
+            deleted = int(cur.rowcount)
+            conn.commit()
+        return deleted
 
     # ── reads ───────────────────────────────────────────────────────────────
 

@@ -7,6 +7,7 @@ Oracle Database Free in CI's ``oracle`` job (tests/integration/test_vector_store
 
 import array
 import re
+import sys
 from collections.abc import Callable, Iterator
 from datetime import date, datetime
 from typing import Any
@@ -327,6 +328,17 @@ def test_row_id_depends_on_the_workspace() -> None:
     assert os_.row_id("a", "doc#00000") == os_.row_id("a", "doc#00000")
 
 
+def test_deletes_are_scoped_and_committed(db: FakeDb, store: os_.OracleStore) -> None:
+    db.on("^DELETE .* document_id", [], [(), (), ()])  # three rows deleted
+    assert store.delete_document(document_id="doc", workspace_id="ws") == 3
+    store.delete_namespace("ws")
+    (doc_sql, doc_binds), (ws_sql, ws_binds) = db.statements("^DELETE")
+    assert doc_sql == "DELETE FROM chunks WHERE workspace_id = :w AND document_id = :d"
+    assert doc_binds == {"w": "ws", "d": "doc"}
+    assert ws_sql == "DELETE FROM chunks WHERE workspace_id = :w" and ws_binds == {"w": "ws"}
+    assert db.commits == 2
+
+
 # ── reads ──────────────────────────────────────────────────────────────────────
 
 
@@ -483,6 +495,8 @@ def test_clobs_are_fetched_as_text() -> None:
         lambda s: s.document_chunks(document_id="d", workspace_id="ws"),
         lambda s: s.document_count(document_id="d", workspace_id="ws"),
         lambda s: s.count("ws"),
+        lambda s: s.delete_document(document_id="d", workspace_id="ws"),
+        lambda s: s.delete_namespace("ws"),
     ],
 )
 def test_a_failing_database_becomes_vector_store_unavailable(call: Any) -> None:
@@ -538,3 +552,51 @@ def test_from_settings_reports_an_unreachable_database(monkeypatch: pytest.Monke
     monkeypatch.setattr(os_.oracledb, "create_pool", refuse)
     with pytest.raises(VectorStoreUnavailableError):
         os_.OracleStore.from_settings()
+
+
+@pytest.fixture
+def oracle_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    from taxlens.retrieval.factory import get_vector_store
+
+    monkeypatch.setattr(settings, "vector_backend", "oracle")
+    get_vector_store.cache_clear()
+    yield
+    get_vector_store.cache_clear()
+
+
+@pytest.mark.usefixtures("oracle_settings", "fake_pool")
+def test_the_factory_builds_an_oracle_store() -> None:
+    from taxlens.retrieval.factory import get_vector_store
+
+    store = get_vector_store()
+    assert isinstance(store, os_.OracleStore)
+    assert store.table == settings.oracle_table
+    assert store.section_boost is settings.section_boost
+
+
+@pytest.mark.usefixtures("oracle_settings")
+def test_the_factory_says_how_to_install_the_driver(monkeypatch: pytest.MonkeyPatch) -> None:
+    from taxlens.retrieval.factory import get_vector_store
+
+    monkeypatch.setitem(sys.modules, "oracledb", None)  # as if it weren't installed
+    monkeypatch.delitem(sys.modules, "taxlens.retrieval.oracle_store")
+    with pytest.raises(RuntimeError, match="uv sync --extra extensions"):
+        get_vector_store()
+
+
+def test_oracle_needs_no_keyword_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    from taxlens import warmup
+    from taxlens.api.routes import health as health_routes
+    from taxlens.llm import embeddings
+
+    loaded: list[str] = []
+    monkeypatch.setattr(settings, "vector_backend", "oracle")
+    monkeypatch.setattr(embeddings, "get_embedder", lambda: loaded.append("dense"))
+    monkeypatch.setattr(embeddings, "get_sparse_embedder", lambda: loaded.append("sparse"))
+    monkeypatch.setattr(embeddings, "get_bm25_embedder", lambda: loaded.append("bm25"))
+    monkeypatch.setattr(embeddings, "embed_sparse", lambda t: loaded.append("sparse"))
+    monkeypatch.setattr(embeddings, "embed_bm25", lambda t: loaded.append("bm25"))
+    monkeypatch.setattr("taxlens.security.pii.get_masker", lambda: None)
+    health_routes.check_models()
+    warmup.STEPS["sparse model"]()
+    assert loaded == ["dense"]

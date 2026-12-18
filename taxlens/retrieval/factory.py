@@ -1,6 +1,7 @@
-"""The configured vector store (``VECTOR_BACKEND``). Oracle arrives on day 26.
+"""The configured vector store (``VECTOR_BACKEND``).
 
-Qdrant needs the optional client: ``uv sync --extra extensions`` (docs/09-extensions.md § 9.1).
+Qdrant and Oracle need their optional clients: ``uv sync --extra extensions``
+(docs/09-extensions.md § 9.1). Neither is in the Docker image.
 """
 
 from functools import lru_cache
@@ -24,4 +25,12 @@ def get_vector_store() -> VectorStore:
                     "VECTOR_BACKEND=qdrant needs qdrant-client: uv sync --extra extensions"
                 ) from exc
             return QdrantStore.from_settings()
+        case "oracle":
+            try:
+                from taxlens.retrieval.oracle_store import OracleStore
+            except ModuleNotFoundError as exc:
+                raise RuntimeError(
+                    "VECTOR_BACKEND=oracle needs python-oracledb: uv sync --extra extensions"
+                ) from exc
+            return OracleStore.from_settings()
     raise NotImplementedError(f"vector backend {settings.vector_backend!r} is not built yet")
