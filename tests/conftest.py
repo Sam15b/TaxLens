@@ -102,6 +102,7 @@ def vector_store() -> FakeVectorStore:
 VECTOR_BACKENDS = [
     "qdrant-local",
     pytest.param("qdrant", marks=pytest.mark.qdrant),
+    pytest.param("oracle", marks=pytest.mark.oracle),
     pytest.param("pinecone", marks=pytest.mark.integration),
 ]
 QDRANT_TEST_URL = os.environ.get("QDRANT_TEST_URL", "http://localhost:6333")
@@ -190,9 +191,27 @@ def drop_oracle_table(pool: Any, table: str) -> None:
         cur.execute(f"DROP TABLE {table} PURGE")
 
 
+def _oracle_backend(cleanups: list[Callable[[], None]]) -> Backend:
+    from taxlens.config import settings
+    from taxlens.retrieval.oracle_store import OracleStore
+
+    pool = oracle_test_pool()
+    table = f"test_{uuid.uuid4().hex[:12]}"
+    store = OracleStore(pool, table=table, dim=settings.embedding_dim)
+    store.ensure_schema()
+
+    def drop() -> None:
+        drop_oracle_table(pool, table)
+        pool.close()
+
+    cleanups.append(drop)
+    return Backend("oracle", store)  # consistent at once: rows and Oracle Text sync on commit
+
+
 BACKEND_BUILDERS: dict[str, Callable[[list[Callable[[], None]]], Backend]] = {
     "qdrant-local": _qdrant_backend(":memory:"),
     "qdrant": _qdrant_backend(QDRANT_TEST_URL),
+    "oracle": _oracle_backend,
     "pinecone": _pinecone_backend,
 }
 
