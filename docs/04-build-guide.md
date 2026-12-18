@@ -855,9 +855,9 @@ passes; merge to `main` deploys a new revision; uploading to `public/` triggers 
 ### Tasks
 
 - [x] `retrieval/qdrant_store.py`
-- [ ] `retrieval/oracle_store.py`
-- [ ] `tests/integration/test_vector_store_contract.py` parametrised over all backends (Pinecone and
-      Qdrant so far; Oracle on day 26)
+- [x] `retrieval/oracle_store.py`
+- [x] `tests/integration/test_vector_store_contract.py` parametrised over all backends (Pinecone,
+      Qdrant and Oracle; the Pinecone run needs the key, #29)
 - [ ] Backend benchmark: eval metrics + p50/p95 latency per backend → table in README
 - [ ] `mcp_server/server.py` + connect it to your Hermes agent
 - [ ] README: pitch, architecture diagram, eval results, screenshots (Swagger, Phoenix, CI gate),
@@ -874,6 +874,17 @@ Details: [Extensions](09-extensions.md).
 > `-m integration`. Offline, Qdrant gets hit@5 0.879 at `k=8` on the CI subset (the
 > Pinecone-equivalent hybrid gets 0.909). Still to do (#29): the Pinecone run of the contract suite,
 > and the demo with cited answers from both backends, which needs the LLM and Pinecone keys.
+>
+> **Progress (2026-12-18):** day 26 is done in code. `VECTOR_BACKEND=oracle` works on Oracle
+> Database Free 23.26.4: one table with a `VECTOR(384, FLOAT32)` column and an IVF index, an Oracle
+> Text `CONTEXT` index synced on commit, `MERGE` upserts with `array.array("f")` binds, and a
+> semantic + keyword search fused with `rrf_fuse` in Python (docs/09 § 9.1). `scripts/init_oracle.py`
+> creates the schema and is safe to re-run. CI's new `oracle` job runs it twice and then the
+> contract suite (9 tests) and 2 schema tests on a `gvenzl/oracle-free:23.26.4-faststart` service:
+> all 11 pass. The compose image moved off `-slim`, which has no Oracle Text. A probe in CI showed
+> exact full scans at 300 rows and the IVF index at 20,000 rows, with the same top 40 as an exact
+> search. Still to do: a SQLcl / SQL Developer screenshot of `VECTOR_DISTANCE` results (Docker
+> doesn't run on the dev machine; the same query runs in CI's schema test).
 
 **Definition of done:** a fresh clone → `docker compose up` → seeded → cited answer in under 10
 minutes, following only the README.
