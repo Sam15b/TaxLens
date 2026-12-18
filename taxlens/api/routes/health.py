@@ -76,7 +76,7 @@ def check_models() -> None:
     from taxlens.security.pii import get_masker
 
     get_embedder()
-    get_keyword_embedder()  # SPLADE, or BM25 with VECTOR_BACKEND=qdrant
+    get_keyword_embedder()  # SPLADE, BM25 with VECTOR_BACKEND=qdrant, none for oracle
     get_masker()  # every /ask and /redact needs it
 
 

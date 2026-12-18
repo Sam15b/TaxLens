@@ -66,7 +66,7 @@ services:
     ports: ["6333:6333"]
 
   oracle:
-    image: gvenzl/oracle-free:slim
+    image: gvenzl/oracle-free:23.26.4-faststart   # as CI's oracle job; not -slim, which has no Oracle Text
     profiles: ["oracle"]
     environment:
       ORACLE_PASSWORD: taxlens

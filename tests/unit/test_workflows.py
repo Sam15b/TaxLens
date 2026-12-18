@@ -175,6 +175,18 @@ def test_the_qdrant_job_runs_a_server_of_the_clients_version(ci: dict[str, Any])
     assert f"image: {image}" in compose
 
 
+def test_the_oracle_job_runs_the_compose_image_with_oracle_text(ci: dict[str, Any]) -> None:
+    job = ci["jobs"]["oracle"]
+    step_running(job, "pytest -m oracle")
+    step_running(job, "uv sync --frozen --extra extensions")
+    step_running(job, "scripts.init_oracle")
+    image = job["services"]["oracle"]["image"]
+    assert image.startswith("gvenzl/oracle-free:23.")
+    assert "slim" not in image  # the -slim images have Oracle Text uninstalled
+    compose = (WORKFLOWS.parents[1] / "docker-compose.yml").read_text(encoding="utf-8")
+    assert f"image: {image}" in compose
+
+
 def test_requirements_txt_lists_what_pyproject_does() -> None:
     """Dependabot edits pyproject.toml and uv.lock only, so requirements.txt would drift."""
     root = WORKFLOWS.parents[1]

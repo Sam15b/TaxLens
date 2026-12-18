@@ -58,7 +58,9 @@ names, phone numbers) **before** any text reaches an LLM.
 > smaller. Sprint 4 is done in code ([retro](docs/retros/sprint-4.md)); the live deployment and the
 > demo wait for the keys. Day 25: `VECTOR_BACKEND=qdrant` swaps in a Qdrant backend (dense + BM25,
 > RRF on the server), and one contract suite now tests Pinecone and Qdrant alike: in process on
-> every PR, against a real server in CI. Next: day 26, the Oracle backend
+> every PR, against a real server in CI. Day 26: `VECTOR_BACKEND=oracle` runs on Oracle Database
+> Free (AI Vector Search + Oracle Text, RRF in Python) and passes the same contract suite on a real
+> database in CI, so three backends now pass one set of tests. Next: day 27, the backend benchmark
 > ([progress](docs/04-build-guide.md#week-5--extensions-and-polish)).
 
 ## Why it's interesting
