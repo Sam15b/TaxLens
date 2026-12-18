@@ -19,6 +19,7 @@ from taxlens.config import settings  # noqa: E402
 from taxlens.retrieval import oracle_store as os_  # noqa: E402
 from taxlens.retrieval.base import (  # noqa: E402
     ChunkRecord,
+    SearchFilters,
     VectorStoreUnavailableError,
     chunk_id,
 )
@@ -147,6 +148,75 @@ def row(ws: str, doc: str, n: int, text: str = "t", **fields: Any) -> tuple[Any,
     return tuple(values.get(c) for c in os_.HIT_COLUMNS)
 
 
+# ── Oracle Text queries ────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("text", "query"),
+    [
+        ("194J", "{194j}"),
+        ("TDS on professional fees", "{tds} ACCUM {professional} ACCUM {fees}"),
+        ("deduction u/s 80C", "{deduction} ACCUM {80c}"),  # "u" and "s" are too short
+        ("Income-tax Act, 1961", "{income} ACCUM {tax} ACCUM {act} ACCUM {1961}"),
+        ("fees fees FEES", "{fees}"),
+        ("NOT about NEAR", "{near}"),  # operators are plain words; "not", "about" are stop words
+        ("a {b} c}%$ d_e", None),  # braces, wildcards and underscores never reach a term
+        ("the and of", None),
+        ("", None),
+    ],
+)
+def test_oracle_text_query_escapes_every_term(text: str, query: str | None) -> None:
+    assert os_.to_oracle_text_query(text) == query
+
+
+def test_oracle_text_query_keeps_at_most_max_terms() -> None:
+    q = os_.to_oracle_text_query(" ".join(f"w{i}" for i in range(100)))
+    assert q is not None and q.count("ACCUM") == os_.MAX_QUERY_TERMS - 1
+
+
+# ── filters ────────────────────────────────────────────────────────────────────
+
+
+def test_where_clause_binds_every_value() -> None:
+    binds = os_.Binds()
+    where = os_.where_clause(
+        binds,
+        ["a", "b"],
+        SearchFilters(
+            doc_types=["act", "circular"],
+            act="Income-tax Act, 1961",
+            sections=["80C"],
+            issued_after=date(2025, 3, 15),
+        ),
+        sections=["194J"],
+    )
+    assert where == (
+        "workspace_id IN (:b0, :b1) AND suspicious = FALSE AND doc_type IN (:b2, :b3) "
+        "AND act = :b4 AND section IN (:b5) AND issued_on >= :b6 AND section IN (:b7)"
+    )
+    assert list(binds.values.values()) == [
+        "a",
+        "b",
+        "act",
+        "circular",
+        "Income-tax Act, 1961",
+        "80C",
+        date(2025, 3, 15),
+        "194J",
+    ]
+
+
+def test_where_clause_defaults_and_edge_cases() -> None:
+    binds = os_.Binds()
+    assert os_.where_clause(binds, ["a"], None) == "workspace_id IN (:b0) AND suspicious = FALSE"
+    flagged = os_.where_clause(os_.Binds(), ["a"], SearchFilters(include_suspicious=True))
+    assert "suspicious" not in flagged
+    none = os_.where_clause(os_.Binds(), ["a"], SearchFilters(doc_types=[], sections=[]))
+    assert none.count("1 = 0") == 2  # an empty list matches nothing, as in Pinecone
+    with pytest.raises(ValueError, match="workspace_ids"):
+        os_.where_clause(os_.Binds(), [], None)
+
+
 # ── schema ─────────────────────────────────────────────────────────────────────
 
 
@@ -260,6 +330,91 @@ def test_row_id_depends_on_the_workspace() -> None:
 # ── reads ──────────────────────────────────────────────────────────────────────
 
 
+def ids_of(*rows: tuple[Any, ...]) -> list[tuple[Any, ...]]:
+    return [(r[0],) for r in rows]
+
+
+def answer_rows(*rows: tuple[Any, ...]) -> Callable[[dict[str, Any]], list[tuple[Any, ...]]]:
+    """Answers the load query with the rows whose ids were asked for."""
+    by_id = {r[0]: r for r in rows}
+    return lambda binds: [by_id[v] for v in binds.values() if v in by_id]
+
+
+def test_hybrid_search_fuses_the_legs_and_loads_the_hits_once(
+    db: FakeDb, store: os_.OracleStore
+) -> None:
+    a, b, c = row("ws", "d", 0, "A"), row("ws", "d", 1, "B"), row("ws", "d", 2, "C")
+    db.on("VECTOR_DISTANCE", ["id"], ids_of(a, b, c))
+    db.on("CONTAINS", ["id"], ids_of(c, b))
+    db.on("WHERE id IN", list(os_.HIT_COLUMNS), answer_rows(a, b, c))
+    found = store.hybrid_search(
+        query_text="professional fees", query_vector=[1.0, 0, 0, 0], workspace_ids=["ws"], k=2
+    )
+    # b: ranks 2 and 2; c: 3 and 1; a: 1 only. RRF: c (1/63+1/61) ~ b (2/62) > a (1/61).
+    assert [h.content for h in found] == ["C", "B"]
+    assert found[0].score > found[1].score
+    assert len(db.statements("WHERE id IN")) == 1
+    sem_sql, sem_binds = db.statements("VECTOR_DISTANCE")[0]
+    assert "FETCH APPROX FIRST 40 ROWS ONLY" in sem_sql
+    assert sem_binds["b1"] == array.array("f", [1.0, 0, 0, 0])
+    kw_sql, kw_binds = db.statements("CONTAINS")[0]
+    assert "ORDER BY SCORE(1) DESC" in kw_sql
+    assert kw_binds["b1"] == "{professional} ACCUM {fees}"
+
+
+def test_a_query_of_stop_words_runs_the_semantic_leg_only(
+    db: FakeDb, store: os_.OracleStore
+) -> None:
+    a = row("ws", "d", 0)
+    db.on("VECTOR_DISTANCE", ["id"], ids_of(a))
+    db.on("WHERE id IN", list(os_.HIT_COLUMNS), answer_rows(a))
+    found = store.hybrid_search(
+        query_text="is it the one", query_vector=[1.0, 0, 0, 0], workspace_ids=["ws"]
+    )
+    assert [h.chunk_id for h in found] == ["d#00000"]
+    assert db.statements("CONTAINS") == []
+
+
+def test_a_named_section_adds_a_boost_with_half_the_vote(
+    db: FakeDb, store: os_.OracleStore
+) -> None:
+    others = [row("ws", "d", n) for n in range(1, 6)]
+    target = row("ws", "d", 9, section="194J")
+
+    def legs(binds: dict[str, Any]) -> list[tuple[Any, ...]]:
+        if "194J" in binds.values():  # the boost legs: the section's chunk only
+            return ids_of(target)
+        return ids_of(*others, target)  # the main legs rank it last
+
+    db.on("VECTOR_DISTANCE|CONTAINS", ["id"], legs)
+    db.on("WHERE id IN", list(os_.HIT_COLUMNS), answer_rows(*others, target))
+    found = store.hybrid_search(
+        query_text="TDS u/s 194J", query_vector=[1.0, 0, 0, 0], workspace_ids=["ws"], k=3
+    )
+    assert found[0].chunk_id == "d#00009"
+    assert len(db.statements("VECTOR_DISTANCE")) == 2 and len(db.statements("CONTAINS")) == 2
+    boost_sql, _ = db.statements("VECTOR_DISTANCE")[1]
+    assert "FETCH APPROX FIRST 10 ROWS ONLY" in boost_sql
+
+
+def test_no_boost_when_disabled_or_sections_are_filtered(db: FakeDb) -> None:
+    off = os_.OracleStore(db, table="chunks", section_boost=False)
+    off.hybrid_search(query_text="194J", query_vector=[1.0], workspace_ids=["ws"])
+    on = os_.OracleStore(db, table="chunks")
+    on.hybrid_search(
+        query_text="194J",
+        query_vector=[1.0],
+        workspace_ids=["ws"],
+        filters=SearchFilters(sections=["194J"]),
+    )
+    assert len(db.statements("VECTOR_DISTANCE")) == 2  # one main leg per search, no boost
+
+
+def test_no_workspaces_means_no_query(db: FakeDb, store: os_.OracleStore) -> None:
+    assert store.hybrid_search(query_text="q", query_vector=[1.0], workspace_ids=[]) == []
+    assert db.executed == []
+
+
 def test_document_chunks_are_sorted_with_pinecone_style_metadata(
     db: FakeDb, store: os_.OracleStore
 ) -> None:
@@ -324,6 +479,7 @@ def test_clobs_are_fetched_as_text() -> None:
     "call",
     [
         lambda s: s.upsert([record("ws", "d", 0, "t")]),
+        lambda s: s.hybrid_search(query_text="q", query_vector=[1.0], workspace_ids=["ws"]),
         lambda s: s.document_chunks(document_id="d", workspace_id="ws"),
         lambda s: s.document_count(document_id="d", workspace_id="ws"),
         lambda s: s.count("ws"),

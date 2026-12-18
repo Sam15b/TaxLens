@@ -32,19 +32,34 @@ import oracledb
 from taxlens.config import settings
 from taxlens.retrieval.base import (
     ChunkRecord,
+    SearchFilters,
     SearchHit,
     VectorStoreUnavailableError,
 )
+from taxlens.retrieval.fusion import rrf_fuse
+from taxlens.retrieval.query_parser import section_refs_in
 
 log = logging.getLogger(__name__)
 
 UNAVAILABLE = "The search index is unavailable right now; try again in a moment"
 SCHEMA_FILE = Path(__file__).with_name("oracle_schema.sql")
 UPSERT_BATCH = 100
+LEG_TOP_K = 40  # rows per semantic / keyword leg, before fusion
+BOOST_TOP_K = 10  # as in the Pinecone and Qdrant stores
+MAX_QUERY_TERMS = 32
 # A table name goes into SQL text (identifiers can't be bound), so it is checked first. Index
 # names add up to 4 characters to it, and Oracle allows 128.
 TABLE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,99}")
 
+# Oracle Text's default English stoplist (CTXSYS.DEFAULT_STOPLIST). Those words are not indexed,
+# so they are left out of the query: one alone would match nothing.
+STOPWORDS = frozenset(
+    """a about after all also an and any are as at be because been but by can co corp could for
+    from had has have he her his if in inc into is it its last more most mr mrs ms mz no not of on
+    one only or other out over s says she so some such than that the their there they this to up
+    was we were when which who will with would""".split()
+)
+_TERM = re.compile(r"[^\W_]+")  # letters and digits; everything else separates terms
 
 COLUMNS = (
     "id",
@@ -137,6 +152,65 @@ def ensure_schema(conn: Any, table: str, dim: int) -> list[str]:
 
 
 # ── queries ─────────────────────────────────────────────────────────────────
+
+
+def to_oracle_text_query(text: str) -> str | None:
+    """An Oracle Text query for free text, or ``None`` when no term is left.
+
+    Each term is wrapped in braces, which makes Oracle Text read it literally: no operators
+    (``AND``, ``NOT``, ``ABOUT``...), no special characters (``-``, ``%``, ``$``). The terms are
+    joined with ``ACCUM``, so a chunk matching more of them scores higher, as in BM25. Braces never
+    reach a term: only letters and digits do, and stop words and single characters are dropped.
+    """
+    terms = dict.fromkeys(
+        t for t in (m.lower() for m in _TERM.findall(text)) if len(t) > 1 and t not in STOPWORDS
+    )
+    picked = list(terms)[:MAX_QUERY_TERMS]
+    return " ACCUM ".join(f"{{{t}}}" for t in picked) or None
+
+
+class Binds:
+    """Numbered bind variables for one statement: identifiers stay in the SQL, values never do."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, Any] = {}
+
+    def add(self, value: Any) -> str:
+        name = f"b{len(self.values)}"
+        self.values[name] = value
+        return f":{name}"
+
+    def in_list(self, values: Sequence[Any]) -> str:
+        return "(" + ", ".join(self.add(v) for v in values) + ")"
+
+
+def where_clause(
+    binds: Binds,
+    workspace_ids: Sequence[str],
+    filters: SearchFilters | None,
+    *,
+    sections: Sequence[str] = (),
+) -> str:
+    """The workspaces (always) and the ``SearchFilters``, all of which must hold. Suspicious
+    chunks are left out unless asked for; ``issued_after`` is inclusive, as in Pinecone.
+    ``sections`` adds the section boost's condition."""
+    f = filters or SearchFilters()
+    if not workspace_ids:
+        raise ValueError("workspace_ids must not be empty")
+    conds = [f"workspace_id IN {binds.in_list(workspace_ids)}"]
+    if not f.include_suspicious:
+        conds.append("suspicious = FALSE")
+    if f.doc_types is not None:
+        conds.append(f"doc_type IN {binds.in_list(f.doc_types)}" if f.doc_types else "1 = 0")
+    if f.act is not None:
+        conds.append(f"act = {binds.add(f.act)}")
+    if f.sections is not None:
+        conds.append(f"section IN {binds.in_list(f.sections)}" if f.sections else "1 = 0")
+    if f.issued_after is not None:
+        conds.append(f"issued_on >= {binds.add(f.issued_after)}")
+    if sections:
+        conds.append(f"section IN {binds.in_list(sections)}")
+    return " AND ".join(conds)
 
 
 def _vector(values: Sequence[float]) -> array.array[float]:
@@ -308,6 +382,80 @@ class OracleStore:
             conn.commit()
 
     # ── reads ───────────────────────────────────────────────────────────────
+
+    def hybrid_search(
+        self,
+        *,
+        query_text: str,
+        query_vector: list[float],
+        workspace_ids: Sequence[str],
+        k: int = 8,
+        filters: SearchFilters | None = None,
+    ) -> list[SearchHit]:
+        """A semantic and a keyword leg, fused with RRF in Python; then one query loads the hits.
+
+        When the question names a section, the same two legs limited to those sections are fused
+        too, and that list is fused with the main one. As in the Pinecone and Qdrant stores, the
+        boost gets half of the vote, so an exact section match lands near the top.
+        """
+        workspaces = list(dict.fromkeys(workspace_ids))
+        if not workspaces:
+            return []
+        qvec = _vector(query_vector)
+        text_query = to_oracle_text_query(query_text)
+        with self._cursor() as cur:
+            fused = rrf_fuse(*self._legs(cur, qvec, text_query, workspaces, filters, LEG_TOP_K))
+            refs = section_refs_in(query_text) if self.section_boost else []
+            if refs and not (filters and filters.sections):
+                legs = self._legs(cur, qvec, text_query, workspaces, filters, BOOST_TOP_K, refs)
+                fused = rrf_fuse([i for i, _ in fused], [i for i, _ in rrf_fuse(*legs)])
+            fused = fused[:k]
+            rows = self._rows(cur, [i for i, _ in fused])
+        return [_hit(rows[i], score) for i, score in fused if i in rows]
+
+    def _legs(
+        self,
+        cur: Any,
+        qvec: array.array[float],
+        text_query: str | None,
+        workspaces: Sequence[str],
+        filters: SearchFilters | None,
+        limit: int,
+        sections: Sequence[str] = (),
+    ) -> list[list[str]]:
+        """The semantic leg, plus the keyword one unless the query has no terms left."""
+        binds = Binds()
+        where = where_clause(binds, workspaces, filters, sections=sections)
+        q = binds.add(qvec)
+        cur.execute(
+            f"SELECT id FROM {self.table} WHERE {where} "  # noqa: S608
+            f"ORDER BY VECTOR_DISTANCE(embedding, {q}, COSINE) "
+            f"FETCH APPROX FIRST {int(limit)} ROWS ONLY",
+            binds.values,
+        )
+        legs = [[r[0] for r in cur.fetchall()]]
+        if text_query is not None:
+            binds = Binds()
+            where = where_clause(binds, workspaces, filters, sections=sections)
+            cur.execute(
+                f"SELECT id FROM {self.table} WHERE {where} "  # noqa: S608
+                f"AND CONTAINS(content, {binds.add(text_query)}, 1) > 0 "
+                f"ORDER BY SCORE(1) DESC FETCH FIRST {int(limit)} ROWS ONLY",
+                binds.values,
+            )
+            legs.append([r[0] for r in cur.fetchall()])
+        return legs
+
+    def _rows(self, cur: Any, ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """The hits' columns, by id, in one query."""
+        if not ids:
+            return {}
+        binds = Binds()
+        cur.execute(
+            f"SELECT {', '.join(HIT_COLUMNS)} FROM {self.table} WHERE id IN {binds.in_list(ids)}",  # noqa: S608
+            binds.values,
+        )
+        return {row["id"]: row for row in _dicts(cur)}
 
     def document_chunks(self, *, document_id: str, workspace_id: str) -> list[SearchHit]:
         """Every row of the document (in that workspace only), in chunk order."""
