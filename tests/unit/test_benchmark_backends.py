@@ -272,3 +272,17 @@ def test_qdrant_in_process_end_to_end() -> None:
     row = bb.bench("qdrant-local", corpus, items, vectors, warmup=1, queries=3)
     assert row["status"] == "ok" and row["server"] == {"location": "in-process"}
     assert row["quality"]["metrics"]["hit@5"] == 1.0
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize(
+    "doc", ["README.md", "docs/experiments/backends.md", "docs/09-extensions.md"]
+)
+def test_published_tables_are_the_committed_report(doc: str) -> None:
+    """Every published number comes from eval/benchmarks/backends.json: re-render after a new run
+    (uv run python -m eval.benchmark_backends --render eval/benchmarks/backends.json)."""
+    report = json.loads((ROOT / "eval" / "benchmarks" / "backends.json").read_text("utf-8"))
+    text = (ROOT / doc).read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert bb.table(report) in text

@@ -282,6 +282,25 @@ Current defaults: `alpha = 0.5`, chunk 512 / overlap 64, header on, section boos
 They change only when an experiment says so. A Phoenix trace screenshot comes with the first
 live run.
 
+### Vector backends
+
+The same corpus (1,600 chunks with the same BGE vectors), questions and timing loop on each
+`VectorStore` backend: `uv run python -m eval.benchmark_backends`, run by CI's `benchmark`
+workflow on real Qdrant and Oracle servers.
+[Setup, interpretation and caveats](docs/experiments/backends.md).
+
+<!-- rendered by: uv run python -m eval.benchmark_backends --render eval/benchmarks/backends.json -->
+| Backend | hit@5 | MRR | citation precision | answer correctness | p50 search ms | p95 search ms | index time (1,600 chunks) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| qdrant | 0.879 | 0.727 | – | – | 3.2 | 3.8 | 0.7 s |
+| oracle | 0.849 | 0.707 | – | – | 4.4 | 10.1 | 1.5 s |
+<!-- end rendered -->
+
+At this size the two measured backends tie on retrieval (29 vs 28 of 33 questions with a right
+source in the top 5; the Pinecone-equivalent local index gets 30), and both answer in 3–4 ms
+(median) on the same machine; Oracle's p95 is longer. Pinecone (over the network, so not directly
+comparable) and the answer columns wait for the API keys (#29).
+
 ## Data handling
 
 - The public corpus is Government of India publications, cited with source URLs.

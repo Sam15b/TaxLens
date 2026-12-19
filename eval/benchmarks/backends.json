@@ -1,0 +1,172 @@
+{
+  "generated_at": "2026-12-19T12:21:32+00:00",
+  "golden_version": "v1",
+  "subset": "ci",
+  "questions": 41,
+  "corpus": {
+    "chunks": 1600,
+    "documents": 11,
+    "embedding": "BAAI/bge-small-en-v1.5"
+  },
+  "settings": {
+    "k": 8,
+    "hybrid_alpha": 0.5,
+    "section_boost": true
+  },
+  "rows": [
+    {
+      "backend": "qdrant",
+      "host": {
+        "platform": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
+        "machine": "x86_64",
+        "cpus": 4,
+        "python": "3.12.16",
+        "github_actions": true
+      },
+      "server": {
+        "location": "server",
+        "version": "1.20.4"
+      },
+      "index": {
+        "chunks": 1600,
+        "seconds": 0.7,
+        "upsert_seconds": 0.7,
+        "chunks_per_second": 2295.1
+      },
+      "quality": {
+        "errors": 0,
+        "metrics": {
+          "hit@5": 0.8788,
+          "hit@k": 0.9091,
+          "retrieval_mrr": 0.7266
+        },
+        "by_category": {
+          "act_mapping": {
+            "n": 10,
+            "hit@5": 0.9,
+            "hit@k": 0.9,
+            "retrieval_mrr": 0.7
+          },
+          "act_section": {
+            "n": 9,
+            "hit@5": 0.8889,
+            "hit@k": 0.8889,
+            "retrieval_mrr": 0.7778
+          },
+          "calc": {
+            "n": 4,
+            "hit@5": null,
+            "hit@k": null,
+            "retrieval_mrr": null
+          },
+          "gst_notification": {
+            "n": 12,
+            "hit@5": 0.8333,
+            "hit@k": 0.9167,
+            "retrieval_mrr": 0.748
+          },
+          "multi_hop": {
+            "n": 2,
+            "hit@5": 1.0,
+            "hit@k": 1.0,
+            "retrieval_mrr": 0.5
+          },
+          "out_of_scope": {
+            "n": 4,
+            "hit@5": null,
+            "hit@k": null,
+            "retrieval_mrr": null
+          }
+        },
+        "total_tokens": 0
+      },
+      "latency": {
+        "warmup": 20,
+        "queries": 200,
+        "p50_ms": 3.23,
+        "p95_ms": 3.79,
+        "mean_ms": 3.4,
+        "max_ms": 11.01
+      },
+      "mode": "retrieval",
+      "status": "ok"
+    },
+    {
+      "backend": "oracle",
+      "host": {
+        "platform": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
+        "machine": "x86_64",
+        "cpus": 4,
+        "python": "3.12.16",
+        "github_actions": true
+      },
+      "server": {
+        "location": "server",
+        "version": "23.26.4.0.0"
+      },
+      "index": {
+        "chunks": 1600,
+        "seconds": 1.53,
+        "upsert_seconds": 1.53,
+        "chunks_per_second": 1044.4
+      },
+      "quality": {
+        "errors": 0,
+        "metrics": {
+          "hit@5": 0.8485,
+          "hit@k": 0.9091,
+          "retrieval_mrr": 0.7074
+        },
+        "by_category": {
+          "act_mapping": {
+            "n": 10,
+            "hit@5": 0.9,
+            "hit@k": 0.9,
+            "retrieval_mrr": 0.6033
+          },
+          "act_section": {
+            "n": 9,
+            "hit@5": 0.7778,
+            "hit@k": 0.7778,
+            "retrieval_mrr": 0.7222
+          },
+          "calc": {
+            "n": 4,
+            "hit@5": null,
+            "hit@k": null,
+            "retrieval_mrr": null
+          },
+          "gst_notification": {
+            "n": 12,
+            "hit@5": 0.8333,
+            "hit@k": 1.0,
+            "retrieval_mrr": 0.7758
+          },
+          "multi_hop": {
+            "n": 2,
+            "hit@5": 1.0,
+            "hit@k": 1.0,
+            "retrieval_mrr": 0.75
+          },
+          "out_of_scope": {
+            "n": 4,
+            "hit@5": null,
+            "hit@k": null,
+            "retrieval_mrr": null
+          }
+        },
+        "total_tokens": 0
+      },
+      "latency": {
+        "warmup": 20,
+        "queries": 200,
+        "p50_ms": 4.39,
+        "p95_ms": 10.13,
+        "mean_ms": 5.47,
+        "max_ms": 11.08
+      },
+      "mode": "retrieval",
+      "status": "ok"
+    }
+  ]
+}
