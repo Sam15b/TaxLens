@@ -60,7 +60,11 @@ names, phone numbers) **before** any text reaches an LLM.
 > RRF on the server), and one contract suite now tests Pinecone and Qdrant alike: in process on
 > every PR, against a real server in CI. Day 26: `VECTOR_BACKEND=oracle` runs on Oracle Database
 > Free (AI Vector Search + Oracle Text, RRF in Python) and passes the same contract suite on a real
-> database in CI, so three backends now pass one set of tests. Next: day 27, the backend benchmark
+> database in CI, so three backends now pass one set of tests. Day 27: a benchmark of those
+> backends on the same corpus and questions, measured on real Qdrant and Oracle servers in CI
+> ([vector backends](#vector-backends)), and an E6 runner comparing Gemini, Groq-Llama and a local
+> Llama with identical retrieval and one judge ([answer models](#answer-models-e6)); the Pinecone
+> row and the LLM numbers wait for the keys. Next: day 28, the MCP server
 > ([progress](docs/04-build-guide.md#week-5--extensions-and-polish)).
 
 ## Why it's interesting
@@ -297,8 +301,9 @@ workflow on real Qdrant and Oracle servers.
 <!-- end rendered -->
 
 At this size the two measured backends tie on retrieval (29 vs 28 of 33 questions with a right
-source in the top 5; the Pinecone-equivalent local index gets 30), and both answer in 3–4 ms
-(median) on the same machine; Oracle's p95 is longer. Pinecone (over the network, so not directly
+source in the top 5; the Pinecone-equivalent local index gets 30), and both answer in a few
+milliseconds (median) on the same machine; Oracle's p95 is longer. A second run agreed on the
+scores, with every latency about 60% higher on a slower runner. Pinecone (over the network, so not directly
 comparable) and the answer columns wait for the API keys (#29).
 
 ### Answer models (E6)
