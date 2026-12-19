@@ -83,9 +83,13 @@ Per category (hit@5, with the number of scored questions):
   threshold), and the day-26 probe saw Oracle scan the whole table at 300 rows and use the IVF
   index at 20,000. So these numbers say nothing about approximate-search recall or about scaling.
   A larger corpus is the next benchmark.
-- **One run.** Differences under about a millisecond in the medians, or of one question in the
-  scores, shouldn't be read as a ranking.
-- Shared runners vary from run to run. Compare rows only when the report shows the same host.
+- **Runs vary; compare rows from the same run.** A second run on the same code
+  ([run 50487143929](https://github.com/Sam15b/TaxLens/actions/runs/50487143929)) gave the same
+  hit@5 for both, MRR 0.742 (Qdrant) and 0.709 (Oracle), p50/p95 5.2/6.5 ms and 7.6/14.5 ms, and
+  index times of 1.2 s and 2.2 s. Shared runners differ in speed, so every latency moved by about
+  60% while the order held: Qdrant faster, Oracle with the longer tail. Qdrant's MRR moving with
+  the same hit@5 means near-tied results can swap places between runs. Read absolute milliseconds
+  as this runner's, and a one-question difference in the scores as a tie.
 
 ## Reproduce it
 
