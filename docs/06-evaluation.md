@@ -160,6 +160,8 @@ E1–E4 are built (day 12): `uv run python -m eval.experiments E1 E1b` runs them
 `HybridMemoryStore` (the same BGE + SPLADE score and RRF boost as Pinecone, exact search, no keys),
 and `--backend pinecone --full --langsmith` runs them live, one LangSmith experiment per variant.
 Write-ups: [E1](experiments/E1-alpha.md), [E2–E4](experiments/E2-E4.md).
+E6 is built (day 27): `uv run python -m eval.compare_llms`, write-up [E6](experiments/E6-llms.md).
+The vector backend benchmark is [backends](experiments/backends.md).
 
 | Experiment | Variable | Expectation |
 |------------|----------|-------------|

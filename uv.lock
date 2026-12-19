@@ -2975,6 +2975,7 @@ extensions = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "cryptography" },
     { name = "mypy" },
     { name = "pre-commit" },
     { name = "pytest" },
@@ -3028,6 +3029,7 @@ provides-extras = ["extensions"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "cryptography", specifier = ">=50.0,<51" },
     { name = "mypy", specifier = ">=2.4,<3" },
     { name = "pre-commit", specifier = ">=4.7,<5" },
     { name = "pytest", specifier = ">=9.2,<10" },

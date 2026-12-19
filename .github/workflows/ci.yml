@@ -1,4 +1,4 @@
-# Lint + tests, secret scanning, the Cosmos and Qdrant contract tests, the eval gate and the image on every
+# Lint + tests, secret scanning, the Cosmos, Qdrant and Oracle contract tests, the eval gate and the image on every
 # PR. On main the image is pushed to GHCR, deployed to Azure Container Apps and smoke-tested once
 # the eval gate has passed. The pipeline is described in docs/08-deployment-cicd.md § 8.4.
 name: ci
@@ -108,6 +108,48 @@ jobs:
           done
           exit 1
       - run: uv run pytest -m qdrant -v
+
+  # The same contract tests on Oracle Database Free (AI Vector Search + Oracle Text), in a throwaway
+  # table per run. The image is the faststart one (the database is already created inside it), and
+  # the same tag as docker-compose.yml (tests/unit/test_workflows.py checks it).
+  oracle:
+    runs-on: ubuntu-latest
+    services:
+      oracle:
+        image: gvenzl/oracle-free:23.26.4-faststart
+        env:
+          ORACLE_PASSWORD: ci-only-sys
+          APP_USER: taxlens
+          APP_USER_PASSWORD: ci-only-app
+        ports: ["1521:1521"]
+        options: >-
+          --health-cmd healthcheck.sh
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      APP_ENV: ci
+      PHOENIX_COLLECTOR_ENDPOINT: ""
+      ORACLE_DSN: localhost:1521/FREEPDB1
+      ORACLE_USER: taxlens
+      ORACLE_PASSWORD: ci-only-app
+      ORACLE_TEST_DSN: localhost:1521/FREEPDB1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --extra extensions
+      - uses: actions/cache@v4         # FastEmbed ONNX models (BGE)
+        with:
+          path: .models
+          key: fastembed-${{ hashFiles('taxlens/config.py') }}
+      - name: Schema bootstrap, twice (the second run must create nothing)
+        run: |
+          uv run python -m scripts.init_oracle
+          uv run python -m scripts.init_oracle | tee second.log
+          grep -q "already exist" second.log
+      - run: uv run pytest -m oracle -v
 
   # Repository contract tests on the Cosmos DB Linux emulator (HTTP, a throwaway database per test).
   cosmos:

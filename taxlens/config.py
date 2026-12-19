@@ -63,9 +63,12 @@ class Settings(BaseSettings):
     qdrant_api_key: SecretStr | None = None  # Qdrant Cloud only; a local server has none
     qdrant_collection: str = "taxlens-chunks"
     qdrant_sparse_model: str = "Qdrant/bm25"  # term frequencies here, IDF on the server
+    # Oracle Database Free (docs/09-extensions.md § 9.1): host:port/service of the pluggable DB.
     oracle_dsn: str = "localhost:1521/FREEPDB1"
     oracle_user: str = "taxlens"
-    oracle_password: SecretStr = SecretStr("taxlens")
+    oracle_password: SecretStr = SecretStr("taxlens")  # the local container's; set your own
+    oracle_table: str = "chunks"  # created with its indexes on first use (scripts/init_oracle.py)
+    oracle_pool_max: int = Field(default=4, ge=1)
 
     # ── App data: SQLite locally / CI, Cosmos DB (free tier) in Azure ─
     db_backend: Literal["sqlite", "cosmos"] = "sqlite"

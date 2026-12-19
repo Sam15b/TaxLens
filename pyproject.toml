@@ -58,6 +58,7 @@ dev = [
     "types-PyYAML>=6.0.12",
     "pre-commit>=4.7,<5",
     "truststore>=0.10,<1",          # OS trust store for scripts/download_sources.py
+    "cryptography>=50.0,<51",       # reads AIA URLs to complete chains in download_sources.py
 ]
 
 [tool.uv]
@@ -97,8 +98,9 @@ markers = [
     "integration: needs Azurite and a Pinecone API key (uses a throwaway namespace)",
     "cosmos: needs the Cosmos DB emulator (docker compose --profile cosmos up -d)",
     "qdrant: needs a Qdrant server (docker compose --profile qdrant up -d qdrant)",
+    "oracle: needs Oracle Database Free (docker compose --profile oracle up -d oracle)",
     "eval: calls real LLMs; run only in the eval job",
     "slow: loads a local ONNX model (downloaded to .models/ on first use)",
 ]
-addopts = "-m 'not eval and not integration and not cosmos and not qdrant' --import-mode=importlib"
+addopts = "-m 'not eval and not integration and not cosmos and not qdrant and not oracle' --import-mode=importlib"
 asyncio_default_fixture_loop_scope = "function"

@@ -175,6 +175,18 @@ def test_the_qdrant_job_runs_a_server_of_the_clients_version(ci: dict[str, Any])
     assert f"image: {image}" in compose
 
 
+def test_the_oracle_job_runs_the_compose_image_with_oracle_text(ci: dict[str, Any]) -> None:
+    job = ci["jobs"]["oracle"]
+    step_running(job, "pytest -m oracle")
+    step_running(job, "uv sync --frozen --extra extensions")
+    step_running(job, "scripts.init_oracle")
+    image = job["services"]["oracle"]["image"]
+    assert image.startswith("gvenzl/oracle-free:23.")
+    assert "slim" not in image  # the -slim images have Oracle Text uninstalled
+    compose = (WORKFLOWS.parents[1] / "docker-compose.yml").read_text(encoding="utf-8")
+    assert f"image: {image}" in compose
+
+
 def test_requirements_txt_lists_what_pyproject_does() -> None:
     """Dependabot edits pyproject.toml and uv.lock only, so requirements.txt would drift."""
     root = WORKFLOWS.parents[1]
@@ -229,7 +241,25 @@ def test_baseline_updates_only_by_hand_on_main_through_a_pr() -> None:
     assert job["env"]["PINECONE_NAMESPACE_PREFIX"].startswith("baseline-")
 
 
-@pytest.mark.parametrize("name", ["ci.yml", "nightly-eval.yml", "update-baseline.yml"])
+def test_the_benchmark_runs_the_ci_jobs_servers_and_fails_on_a_skip(ci: dict[str, Any]) -> None:
+    """The benchmark measures the same Qdrant and Oracle the contract tests pass on, and a backend
+    that didn't come up fails the run instead of leaving its row out."""
+    wf = workflow("benchmark.yml")
+    assert set(wf[True]) == {"workflow_dispatch", "pull_request"}
+    assert "taxlens/retrieval/**" in wf[True]["pull_request"]["paths"]
+    job = wf["jobs"]["backends"]
+    for name in ("qdrant", "oracle"):
+        assert job["services"][name]["image"] == ci["jobs"][name]["services"][name]["image"]
+    run = step_running(job, "eval.benchmark_backends --backends")["run"]
+    assert "--strict" in run and "backends=(qdrant oracle)" in run
+    step_running(job, "uv sync --frozen --extra extensions")
+    assert step_running(job, "scripts.cleanup_pinecone")["if"].startswith("always()")
+    assert job["env"]["PINECONE_INDEX"] == "taxlens-ci"
+
+
+@pytest.mark.parametrize(
+    "name", ["ci.yml", "nightly-eval.yml", "update-baseline.yml", "benchmark.yml"]
+)
 def test_every_namespace_prefix_is_one_cleanup_accepts(name: str) -> None:
     from scripts.cleanup_pinecone import check_prefix
 

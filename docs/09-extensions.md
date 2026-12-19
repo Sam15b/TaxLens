@@ -25,10 +25,9 @@ def get_vector_store() -> VectorStore:
         case "qdrant":                            # needs: uv sync --extra extensions
             from taxlens.retrieval.qdrant_store import QdrantStore
             return QdrantStore.from_settings()    # creates the collection on first use
-        case "oracle":
+        case "oracle":                            # needs: uv sync --extra extensions
             from taxlens.retrieval.oracle_store import OracleStore
-            return OracleStore(settings.oracle_dsn, settings.oracle_user,
-                               settings.oracle_password.get_secret_value())
+            return OracleStore.from_settings()    # a pool; creates the table on first use
     raise ValueError(settings.vector_backend)
 ```
 
@@ -40,7 +39,8 @@ import pytest
 from taxlens.retrieval.base import SearchFilters
 
 # The real list is VECTOR_BACKENDS in tests/conftest.py: "qdrant-local" (in-process, every run),
-# "qdrant" (-m qdrant, a server) and "pinecone" (-m integration, needs the key).
+# "qdrant" (-m qdrant, a server), "oracle" (-m oracle, Oracle Database Free) and "pinecone"
+# (-m integration, needs the key).
 BACKENDS = ["pinecone", "qdrant", "oracle"]
 
 @pytest.fixture(params=BACKENDS)
@@ -134,84 +134,143 @@ process. On the same data, the Pinecone-equivalent hybrid scores 0.909 and dense
 floor is 0.85). At `k=1` Qdrant gets 0.606. The full comparison, with answer metrics and latency
 per backend, is day 27's benchmark below.
 
-### Oracle sketch
+### Oracle backend (built on day 26)
+
+`taxlens/retrieval/oracle_store.py`, with its schema in `taxlens/retrieval/oracle_schema.sql`. It
+passes the same contract suite on Oracle Database Free 23.26.4 (Oracle AI Database 26ai) in CI's
+`oracle` job.
+
+**Run it locally**
+
+```powershell
+uv sync --extra extensions                       # python-oracledb, thin mode: no Oracle client
+docker compose --profile oracle up -d oracle     # gvenzl/oracle-free:23.26.4-faststart on :1521
+uv run python -m scripts.init_oracle             # creates the table and 3 indexes; safe to re-run
+$env:VECTOR_BACKEND = "oracle"                   # or VECTOR_BACKEND=oracle in .env
+uv run python -m scripts.seed_index data/raw --only cbdt-circular-2025-03
+uv run pytest -m oracle                          # the contract suite + the schema tests
+```
+
+`ORACLE_DSN` (default `localhost:1521/FREEPDB1`), `ORACLE_USER`, `ORACLE_PASSWORD` and
+`ORACLE_TABLE` (default `chunks`) select the database and table. The defaults match the compose
+container's app user; set your own password anywhere else. The store also creates whatever is
+missing on first use, so `init_oracle` is only for setting up ahead of time or checking. The image
+must not be a `-slim` one: those have Oracle Text uninstalled, and the `CONTEXT` index fails.
+
+To look at the vectors yourself (SQLcl, or SQL Developer on `localhost:1521/FREEPDB1`), with the
+first chunk's own vector as the query:
 
 ```sql
--- run once as the app user
-CREATE TABLE chunks (
-  id            VARCHAR2(36) PRIMARY KEY,
-  workspace_id  VARCHAR2(36) NOT NULL,
-  document_id   VARCHAR2(36) NOT NULL,
-  content       CLOB NOT NULL,
-  embedding     VECTOR(384, FLOAT32) NOT NULL,
-  doc_type      VARCHAR2(30),
-  act           VARCHAR2(100),
-  section       VARCHAR2(30),
-  circular_no   VARCHAR2(30),
-  issued_on     DATE,
-  page          NUMBER,
-  suspicious    NUMBER(1) DEFAULT 0
-);
-CREATE VECTOR INDEX chunks_vec_idx ON chunks (embedding)
-  ORGANIZATION NEIGHBOR PARTITIONS DISTANCE COSINE;          -- IVF; HNSW needs VECTOR_MEMORY_SIZE
-CREATE INDEX chunks_txt_idx ON chunks (content) INDEXTYPE IS CTXSYS.CONTEXT
-  PARAMETERS ('SYNC (ON COMMIT)');
+SELECT chunk_id, ROUND(VECTOR_DISTANCE(embedding, q.v, COSINE), 4) AS distance
+FROM chunks, (SELECT embedding AS v FROM chunks FETCH FIRST 1 ROWS ONLY) q
+ORDER BY distance
+FETCH APPROX FIRST 5 ROWS ONLY;
 ```
 
-```python
-# taxlens/retrieval/oracle_store.py (key parts)
-import array
-import oracledb
-from taxlens.retrieval.fusion import rrf_fuse
+**How it's built**
 
-SEMANTIC = """
-SELECT id FROM chunks
-WHERE workspace_id IN (SELECT column_value FROM TABLE(:ws)) AND suspicious = 0
-ORDER BY VECTOR_DISTANCE(embedding, :qvec, COSINE)
-FETCH APPROX FIRST 40 ROWS ONLY"""
+- One table holds every workspace, with `workspace_id` in every `WHERE` and an index on
+  `(workspace_id, document_id)`. The primary key is `uuid5("<workspace_id>/<chunk_id>")`, the
+  Qdrant point id: the contract test with the same chunk id in two workspaces needs that.
+- `embedding VECTOR(384, FLOAT32)` with an IVF index (`ORGANIZATION NEIGHBOR PARTITIONS`, cosine,
+  target accuracy 95). HNSW would be faster, but it lives in the vector memory pool, which a DBA
+  has to size (`VECTOR_MEMORY_SIZE`). IVF works with the defaults. `suspicious` is a SQL `BOOLEAN` (new in 23ai).
+- An Oracle Text `CONTEXT` index on `content` with `SYNC (ON COMMIT)`: rows are searchable by
+  `CONTAINS` once the upsert commits, so `document_count` is exact and the contract suite needs
+  no waiting.
+- Upserts are `MERGE INTO ... USING (SELECT :id AS id, ... FROM dual)` through `executemany` in
+  batches of 100, one commit per call. Vectors are bound as `array.array("f", vec)`, which the
+  driver sends as `VECTOR`. `setinputsizes` gives the CLOB, VECTOR, DATE, NUMBER and BOOLEAN binds
+  their types; otherwise a batch whose first row has `None` in a column binds that column as text.
+- `hybrid_search` runs two legs that return ids only: `ORDER BY VECTOR_DISTANCE(embedding, :q,
+  COSINE) FETCH APPROX FIRST 40 ROWS ONLY`, and `CONTAINS(content, :q, 1) > 0 ORDER BY SCORE(1)
+  DESC`. `fusion.rrf_fuse` merges them (`k=60`, the constant the other stores use), and one
+  `WHERE id IN (...)` query loads the winners, with CLOBs fetched as `str` in the same round trip.
+  A named section adds the same two legs restricted to it, fused into a boost list that gets half
+  of the vote, as in Pinecone and Qdrant.
+- `to_oracle_text_query` makes the keyword query from free text. Only runs of letters and digits
+  become terms, each wrapped in braces (`{194j}`), which Oracle Text reads literally: no operator
+  (`NOT`, `NEAR`, `ABOUT`), wildcard or special character survives. Terms are joined with `ACCUM`,
+  so a chunk matching more of them scores higher. Words on Oracle Text's default stoplist are left
+  out, because they aren't indexed; when nothing is left, only the semantic leg runs.
+- Filters are SQL with numbered binds (`workspace_id IN (:b0, :b1)`, `issued_on >= :b2`). The
+  table name can't be bound, so it is checked against `[A-Za-z][A-Za-z0-9_]*` before it reaches
+  any SQL.
+- Errors from the driver become `VectorStoreUnavailableError` (the API's 503). The original names
+  the host, so it goes to the log only. With `VECTOR_BACKEND=oracle`, warm-up and `/ready` load no
+  keyword model at all: Oracle Text tokenises in the database.
 
-KEYWORD = """
-SELECT id FROM chunks
-WHERE workspace_id IN (SELECT column_value FROM TABLE(:ws)) AND suspicious = 0
-  AND CONTAINS(content, :q, 1) > 0
-ORDER BY SCORE(1) DESC
-FETCH FIRST 40 ROWS ONLY"""
+**What the optimizer does with the IVF index**
 
-class OracleStore:
-    def __init__(self, dsn, user, password):
-        self.pool = oracledb.create_pool(user=user, password=password, dsn=dsn, min=1, max=4)
+A probe in CI on the same container (random 384-d vectors, 5 workspaces, statistics gathered):
 
-    def hybrid_search(self, *, query_text, query_vector, workspace_ids, k=8, filters=None):
-        qvec = array.array("f", query_vector)            # python-oracledb binds this to VECTOR
-        with self.pool.acquire() as conn, conn.cursor() as cur:
-            ws = conn.gettype("SYS.ODCIVARCHAR2LIST").newobject(list(workspace_ids))
-            sem = [r[0] for r in cur.execute(SEMANTIC, ws=ws, qvec=qvec)]
-            kw = [r[0] for r in cur.execute(KEYWORD, ws=ws, q=to_oracle_text_query(query_text))]
-            fused = rrf_fuse(sem, kw)[:k]
-            return self._load_hits(cur, fused)
-```
+| Rows | Semantic leg, one workspace | Plan | Approx top 40 vs exact |
+|---:|---|---|---|
+| 300 | p50 0.3 ms | `TABLE ACCESS FULL` + sort: the index is skipped, the search is exact | same |
+| 20,000 | p50 11 ms, p95 16 ms | IVF: centroids, then the closest partitions, joined back by rowid | 40 of 40 |
 
-`to_oracle_text_query` must escape Oracle Text operators. Wrap each term in `{}` and join them
-with `ACCUM`. Newer Oracle releases (23ai / 26ai) also offer a built-in **hybrid vector index**
-(`DBMS_HYBRID_VECTOR`). Compare it with your Python RRF in the benchmark. Add the driver with
-`uv add oracledb` (thin mode, so no Oracle client install is needed).
+So `FETCH APPROX` is a hint, not a promise of approximation: on a small table Oracle scans
+everything, which is why the contract suite gets exact results. The keyword leg used the Oracle
+Text domain index together with the workspace index (a `BITMAP AND`) at both sizes. It took 44 ms
+at 20,000 rows, because the probe's text came from a 12-word vocabulary and nearly every row
+matched; with real text, far fewer rows match a term.
 
-### Benchmark table for the README
+**Lessons learned**
 
-| Backend | hit@5 | citation precision | answer correctness | p50 search ms | p95 search ms | index time (100 docs) |
-|---------|------:|-------------------:|-------------------:|--------------:|--------------:|----------------------:|
-| Pinecone | | | | | | |
-| Qdrant | | | | | | |
-| Oracle | | | | | | |
+- `gvenzl/oracle-free:slim` (the compose file's first choice) has no Oracle Text. The error
+  appears only when the `CONTEXT` index is created, so the schema tests check index types.
+- `python-oracledb` raises `DPY-4008` when a bind passed in has no placeholder in the statement
+  (the probe hit it). Filters are built with a `Binds` object that adds a value and its numbered
+  placeholder together, so the SQL text and the bind dict can't drift apart.
+- No bug in `oracledb` or an integration turned up, so there is no upstream issue to file.
 
-Fill it from `uv run python -m eval.run_eval --subset all` with `VECTOR_BACKEND` switched each run.
-Any bug you find while building these backends (in a client library, LlamaIndex or LangChain
-integration) is a good candidate for an upstream issue or PR.
+**Oracle's built-in hybrid vector index (not used)**
+
+23ai and 26ai can build a hybrid vector index (`CREATE HYBRID VECTOR INDEX`, queried through
+`DBMS_HYBRID_VECTOR.SEARCH`) that keeps the text index and the vectors together and fuses them in
+the database. It computes the vectors itself, with an embedding model loaded into the database
+(ONNX, through `DBMS_VECTOR`). TaxLens computes one BGE vector per chunk in the app and shares it
+with every backend, so using it would mean a second copy of the model inside Oracle and vectors
+that might not match the other backends. The Python RRF keeps the three backends comparable; the
+built-in index is worth a try if Oracle becomes the only backend.
+
+**Pinecone vs Qdrant vs Oracle**
+
+| | Pinecone (primary) | Qdrant | Oracle Database Free |
+|---|---|---|---|
+| Keyword side | SPLADE, in the app | BM25 in the app, IDF on the server | Oracle Text, in the database |
+| Fusion | `alpha` weighting; RRF for the section boost | RRF on the server | RRF in Python (`fusion.rrf_fuse`) |
+| Tenancy | A namespace per workspace | A tenant payload index + filter | A `WHERE` on an indexed column |
+| Consistency | Eventual | `wait=True` | Committed = visible (text index syncs on commit) |
+| Memory for the keyword side | ~1 GB (SPLADE) | A few MB | None in the app |
+| Cost | Starter plan | Free locally | Free (Database Free: 2 CPUs, 2 GB RAM, 12 GB of user data) |
+
+### Benchmark (built on day 27)
+
+`eval/benchmark_backends.py` indexes the CI corpus into each backend, scores the CI subset through
+the app's retrieval step and times 200 searches; CI's `benchmark` workflow runs it on real Qdrant
+and Oracle servers. Write-up, setup and caveats: [docs/experiments/backends.md](experiments/backends.md).
+
+<!-- rendered by: uv run python -m eval.benchmark_backends --render eval/benchmarks/backends.json -->
+| Backend | hit@5 | MRR | citation precision | answer correctness | p50 search ms | p95 search ms | index time (1,600 chunks) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| qdrant | 0.879 | 0.727 | – | – | 3.2 | 3.8 | 0.7 s |
+| oracle | 0.849 | 0.707 | – | – | 4.4 | 10.1 | 1.5 s |
+<!-- end rendered -->
+
+The Pinecone row needs the key, and the answer columns need the LLM keys (`--full`), issue #29.
+At 1,600 chunks the two measured backends tie on retrieval (one question apart) and are both
+fast on the same machine; Oracle has the longer latency tail, consistent with its extra round
+trips. Any bug you find while building these backends (in a client library, LlamaIndex or
+LangChain integration) is a good candidate for an upstream issue or PR.
 
 ## 9.2 Alternative LLMs
 
 Gemini, Groq-Llama and Ollama-Llama are already wired up from week 1. For the extension, run
 **E6** from [Evaluation § 6.4](06-evaluation.md) and publish the quality/latency/cost table.
+The runner is `eval/compare_llms.py` (day 27): the same retrieved chunks for every model, no
+fallback, one judge from a third family. Method, decision rules and results (pending the keys):
+[docs/experiments/E6-llms.md](experiments/E6-llms.md).
 Optionally add one more provider branch in `llm/providers.py` (OpenAI or Anthropic Claude) to show
 that the factory really is swappable.
 

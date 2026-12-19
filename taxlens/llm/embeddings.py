@@ -103,11 +103,15 @@ def embed_bm25(texts: Sequence[str]) -> list[Sparse]:
     ]
 
 
-def get_keyword_embedder() -> SparseTextEmbedding:
+def get_keyword_embedder() -> SparseTextEmbedding | None:
     """The sparse model the configured ``VECTOR_BACKEND`` encodes with: BM25 for Qdrant, SPLADE
-    otherwise. Warm-up and ``/ready`` load this one, not both."""
-    if settings.vector_backend == "qdrant":
-        return get_bm25_embedder()
+    for Pinecone, none for Oracle (Oracle Text indexes the words itself). Warm-up and ``/ready``
+    load this one only."""
+    match settings.vector_backend:
+        case "qdrant":
+            return get_bm25_embedder()
+        case "oracle":
+            return None
     return get_sparse_embedder()
 
 

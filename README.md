@@ -58,7 +58,13 @@ names, phone numbers) **before** any text reaches an LLM.
 > smaller. Sprint 4 is done in code ([retro](docs/retros/sprint-4.md)); the live deployment and the
 > demo wait for the keys. Day 25: `VECTOR_BACKEND=qdrant` swaps in a Qdrant backend (dense + BM25,
 > RRF on the server), and one contract suite now tests Pinecone and Qdrant alike: in process on
-> every PR, against a real server in CI. Next: day 26, the Oracle backend
+> every PR, against a real server in CI. Day 26: `VECTOR_BACKEND=oracle` runs on Oracle Database
+> Free (AI Vector Search + Oracle Text, RRF in Python) and passes the same contract suite on a real
+> database in CI, so three backends now pass one set of tests. Day 27: a benchmark of those
+> backends on the same corpus and questions, measured on real Qdrant and Oracle servers in CI
+> ([vector backends](#vector-backends)), and an E6 runner comparing Gemini, Groq-Llama and a local
+> Llama with identical retrieval and one judge ([answer models](#answer-models-e6)); the Pinecone
+> row and the LLM numbers wait for the keys. Next: day 28, the MCP server
 > ([progress](docs/04-build-guide.md#week-5--extensions-and-polish)).
 
 ## Why it's interesting
@@ -279,6 +285,43 @@ experiments.
 Current defaults: `alpha = 0.5`, chunk 512 / overlap 64, header on, section boost on, `k = 8`.
 They change only when an experiment says so. A Phoenix trace screenshot comes with the first
 live run.
+
+### Vector backends
+
+The same corpus (1,600 chunks with the same BGE vectors), questions and timing loop on each
+`VectorStore` backend: `uv run python -m eval.benchmark_backends`, run by CI's `benchmark`
+workflow on real Qdrant and Oracle servers.
+[Setup, interpretation and caveats](docs/experiments/backends.md).
+
+<!-- rendered by: uv run python -m eval.benchmark_backends --render eval/benchmarks/backends.json -->
+| Backend | hit@5 | MRR | citation precision | answer correctness | p50 search ms | p95 search ms | index time (1,600 chunks) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| qdrant | 0.879 | 0.727 | – | – | 3.2 | 3.8 | 0.7 s |
+| oracle | 0.849 | 0.707 | – | – | 4.4 | 10.1 | 1.5 s |
+<!-- end rendered -->
+
+At this size the two measured backends tie on retrieval (29 vs 28 of 33 questions with a right
+source in the top 5; the Pinecone-equivalent local index gets 30), and both answer in a few
+milliseconds (median) on the same machine; Oracle's p95 is longer. A second run agreed on the
+scores, with every latency about 60% higher on a slower runner. Pinecone (over the network, so not directly
+comparable) and the answer columns wait for the API keys (#29).
+
+### Answer models (E6)
+
+Gemini 2.5 Flash, Groq's Llama 3.3 70B and Ollama's Llama 3.1 8B on the CI subset, with the same
+retrieved chunks for all three, no fallback, and one judge from a third family:
+`uv run python -m eval.compare_llms`. [Method and decision rules](docs/experiments/E6-llms.md).
+
+| Model | answer correctness | citation validity | p50 s | p95 s | tokens / question |
+|---|---:|---:|---:|---:|---:|
+| gemini:gemini-2.5-flash | pending | | | | |
+| groq:llama-3.3-70b-versatile | pending | | | | |
+| ollama:llama3.1:8b | pending | | | | |
+
+Pending the Gemini and Groq keys and a running Ollama (#29). The rule is fixed in advance: the
+default is the most correct model that clears the 0.98 citation-validity floor, the fallback the
+best model from another provider, and Ollama the choice when a document must stay on the machine.
+Until the run, the defaults stay Gemini → Groq.
 
 ## Data handling
 

@@ -26,6 +26,8 @@ def _sparse() -> None:
     from taxlens.config import settings
     from taxlens.llm.embeddings import embed_bm25, embed_sparse
 
+    if settings.vector_backend == "oracle":
+        return  # Oracle Text tokenises in the database: no keyword model to load
     (embed_bm25 if settings.vector_backend == "qdrant" else embed_sparse)(["warm-up"])
 
 
