@@ -2,6 +2,7 @@
 
 import hashlib
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -128,3 +129,91 @@ def test_repo_manifest_is_consistent() -> None:
         assert s["sha256"] is None or len(s["sha256"]) == 64
     ci = [s for s in sources if s["id"] in ds.subset_ids("ci")]
     assert all(not s.get("manual") and s["sha256"] for s in ci)
+
+
+# ── servers that leave out their intermediate certificate ──────────────────────
+
+
+def _chain() -> tuple[str, dict[str, bytes]]:
+    """A root, an intermediate and a leaf, each pointing at its issuer by an AIA URL."""
+    from datetime import UTC, datetime, timedelta
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.serialization import Encoding
+    from cryptography.x509.oid import AuthorityInformationAccessOID, NameOID
+
+    def name(cn: str) -> x509.Name:
+        return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+
+    def cert(subject: str, issuer: str, key: Any, signer: Any, aia: str | None) -> x509.Certificate:
+        now = datetime.now(UTC)
+        b = (
+            x509.CertificateBuilder()
+            .subject_name(name(subject))
+            .issuer_name(name(issuer))
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=1))
+            .not_valid_after(now + timedelta(days=1))
+        )
+        if aia:
+            access = x509.AccessDescription(
+                AuthorityInformationAccessOID.CA_ISSUERS, x509.UniformResourceIdentifier(aia)
+            )
+            b = b.add_extension(x509.AuthorityInformationAccess([access]), critical=False)
+        return b.sign(signer, hashes.SHA256())
+
+    root_key, mid_key, leaf_key = (ec.generate_private_key(ec.SECP256R1()) for _ in range(3))
+    root = cert("Root", "Root", root_key, root_key, None)
+    mid = cert("Mid", "Root", mid_key, root_key, "http://aia.test/root.der")
+    leaf = cert("leaf.test", "Mid", leaf_key, mid_key, "http://aia.test/mid.der")
+    served = {
+        "http://aia.test/mid.der": mid.public_bytes(Encoding.DER),
+        "http://aia.test/root.der": root.public_bytes(Encoding.DER),
+    }
+    return leaf.public_bytes(Encoding.PEM).decode(), served
+
+
+def test_missing_intermediates_are_followed_but_roots_are_not_taken() -> None:
+    leaf, served = _chain()
+    fetched: list[str] = []
+
+    def get(url: str) -> bytes:
+        fetched.append(url)
+        return served[url]
+
+    issuers = ds.missing_issuers(leaf, get)
+    assert fetched == ["http://aia.test/mid.der", "http://aia.test/root.der"]
+    assert len(issuers) == 1 and issuers[0].startswith("-----BEGIN CERTIFICATE-----")
+
+
+def test_an_incomplete_chain_is_completed_and_the_download_retried(tmp_path: Path) -> None:
+    def broken(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(
+            "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: "
+            "unable to get local issuer certificate (_ssl.c:1011)"
+        )
+
+    good, calls = serve()
+    tries: list[str] = []
+
+    def completing(client: httpx.Client, url: str) -> httpx.Client:
+        tries.append(url)
+        return client_for(good)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(ds, "completing_client", completing)
+        r = ds.process(
+            source(), tmp_path, client_for(httpx.MockTransport(broken)), False, sleep=no_sleep
+        )
+    assert r.status == "downloaded"
+    assert tries == ["https://example.test/doc.pdf"]  # once: an incomplete chain isn't retried
+    assert len(calls) == 1
+
+
+def test_other_connection_errors_are_not_treated_as_a_missing_intermediate() -> None:
+    assert ds.incomplete_chain(httpx.ConnectError("unable to get local issuer certificate"))
+    assert not ds.incomplete_chain(httpx.ConnectError("Name or service not known"))
+    assert not ds.incomplete_chain(ValueError("unable to get local issuer certificate"))
