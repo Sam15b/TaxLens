@@ -301,6 +301,23 @@ source in the top 5; the Pinecone-equivalent local index gets 30), and both answ
 (median) on the same machine; Oracle's p95 is longer. Pinecone (over the network, so not directly
 comparable) and the answer columns wait for the API keys (#29).
 
+### Answer models (E6)
+
+Gemini 2.5 Flash, Groq's Llama 3.3 70B and Ollama's Llama 3.1 8B on the CI subset, with the same
+retrieved chunks for all three, no fallback, and one judge from a third family:
+`uv run python -m eval.compare_llms`. [Method and decision rules](docs/experiments/E6-llms.md).
+
+| Model | answer correctness | citation validity | p50 s | p95 s | tokens / question |
+|---|---:|---:|---:|---:|---:|
+| gemini:gemini-2.5-flash | pending | | | | |
+| groq:llama-3.3-70b-versatile | pending | | | | |
+| ollama:llama3.1:8b | pending | | | | |
+
+Pending the Gemini and Groq keys and a running Ollama (#29). The rule is fixed in advance: the
+default is the most correct model that clears the 0.98 citation-validity floor, the fallback the
+best model from another provider, and Ollama the choice when a document must stay on the machine.
+Until the run, the defaults stay Gemini → Groq.
+
 ## Data handling
 
 - The public corpus is Government of India publications, cited with source URLs.
