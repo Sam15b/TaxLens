@@ -1,0 +1,104 @@
+name: benchmark
+
+# The vector backend benchmark (eval/benchmark_backends.py, docs/experiments/backends.md) on real
+# Qdrant and Oracle servers: the CI corpus, the CI subset's retrieval scores and 200 timed searches
+# per backend. It runs by hand and on PRs that change retrieval code. The report is an artifact;
+# publishing it means committing it as eval/benchmarks/backends.json. Pinecone joins once its key
+# is a repository secret (issue #29). No LLM calls: retrieval scores only.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - eval/benchmark_backends.py
+      - taxlens/retrieval/**
+      - .github/workflows/benchmark.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backends:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      qdrant:
+        image: qdrant/qdrant:v1.20.4
+        ports: ["6333:6333"]
+      oracle:
+        image: gvenzl/oracle-free:23.26.4-faststart
+        env:
+          ORACLE_PASSWORD: ci-only-sys
+          APP_USER: taxlens
+          APP_USER_PASSWORD: ci-only-app
+        ports: ["1521:1521"]
+        options: >-
+          --health-cmd healthcheck.sh
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      APP_ENV: ci
+      PHOENIX_COLLECTOR_ENDPOINT: ""
+      QDRANT_URL: http://localhost:6333
+      ORACLE_DSN: localhost:1521/FREEPDB1
+      ORACLE_USER: taxlens
+      ORACLE_PASSWORD: ci-only-app
+      PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
+      PINECONE_INDEX: taxlens-ci
+      PINECONE_NAMESPACE_PREFIX: bench-${{ github.run_id }}-${{ github.run_attempt }}-
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --extra extensions
+      - uses: actions/cache@v4         # FastEmbed ONNX models (BGE, BM25, SPLADE for Pinecone)
+        with:
+          path: .models
+          key: fastembed-${{ hashFiles('taxlens/config.py') }}
+      - uses: actions/cache@v4         # the CI corpus, as in ci.yml's eval job
+        with:
+          path: data/eval_corpus
+          key: eval-corpus-${{ hashFiles('data/sources.yaml', 'eval/subsets.yaml') }}
+      - name: Download the CI corpus (sha256-checked against data/sources.yaml)
+        run: uv run python -m scripts.download_sources --subset ci --dest data/eval_corpus
+      - name: Wait for Qdrant
+        run: |
+          for _ in $(seq 1 30); do
+            if curl -fsS http://localhost:6333/readyz; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: The taxlens-ci index exists
+        if: env.PINECONE_API_KEY != ''
+        run: uv run python -m scripts.init_pinecone --index "$PINECONE_INDEX"
+      - name: Benchmark
+        run: |
+          backends=(qdrant oracle)
+          if [[ -n $PINECONE_API_KEY ]]; then backends=(pinecone "${backends[@]}"); fi
+          uv run python -m eval.benchmark_backends --backends "${backends[@]}" --strict \
+            --out eval/benchmarks/backends.json
+      - name: Summary
+        if: always()
+        run: |
+          if [[ -f eval/benchmarks/backends.json ]]; then
+            {
+              echo "### Vector backend benchmark"
+              echo
+              uv run python -m eval.benchmark_backends --render eval/benchmarks/backends.json
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-backends
+          path: eval/benchmarks/backends.json
+          if-no-files-found: warn
+          overwrite: true
+      - name: Delete this run's Pinecone namespaces
+        if: always() && env.PINECONE_API_KEY != ''
+        run: uv run python -m scripts.cleanup_pinecone --prefix "$PINECONE_NAMESPACE_PREFIX"

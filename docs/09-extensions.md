@@ -245,22 +245,32 @@ built-in index is worth a try if Oracle becomes the only backend.
 | Memory for the keyword side | ~1 GB (SPLADE) | A few MB | None in the app |
 | Cost | Starter plan | Free locally | Free (Database Free: 2 CPUs, 2 GB RAM, 12 GB of user data) |
 
-### Benchmark table for the README
+### Benchmark (built on day 27)
 
-| Backend | hit@5 | citation precision | answer correctness | p50 search ms | p95 search ms | index time (100 docs) |
-|---------|------:|-------------------:|-------------------:|--------------:|--------------:|----------------------:|
-| Pinecone | | | | | | |
-| Qdrant | | | | | | |
-| Oracle | | | | | | |
+`eval/benchmark_backends.py` indexes the CI corpus into each backend, scores the CI subset through
+the app's retrieval step and times 200 searches; CI's `benchmark` workflow runs it on real Qdrant
+and Oracle servers. Write-up, setup and caveats: [docs/experiments/backends.md](experiments/backends.md).
 
-Fill it from `uv run python -m eval.run_eval --subset all` with `VECTOR_BACKEND` switched each run.
-Any bug you find while building these backends (in a client library, LlamaIndex or LangChain
-integration) is a good candidate for an upstream issue or PR.
+<!-- rendered by: uv run python -m eval.benchmark_backends --render eval/benchmarks/backends.json -->
+| Backend | hit@5 | MRR | citation precision | answer correctness | p50 search ms | p95 search ms | index time (1,600 chunks) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| qdrant | 0.879 | 0.727 | – | – | 3.2 | 3.8 | 0.7 s |
+| oracle | 0.849 | 0.707 | – | – | 4.4 | 10.1 | 1.5 s |
+<!-- end rendered -->
+
+The Pinecone row needs the key, and the answer columns need the LLM keys (`--full`), issue #29.
+At 1,600 chunks the two measured backends tie on retrieval (one question apart) and are both
+fast on the same machine; Oracle has the longer latency tail, consistent with its extra round
+trips. Any bug you find while building these backends (in a client library, LlamaIndex or
+LangChain integration) is a good candidate for an upstream issue or PR.
 
 ## 9.2 Alternative LLMs
 
 Gemini, Groq-Llama and Ollama-Llama are already wired up from week 1. For the extension, run
 **E6** from [Evaluation § 6.4](06-evaluation.md) and publish the quality/latency/cost table.
+The runner is `eval/compare_llms.py` (day 27): the same retrieved chunks for every model, no
+fallback, one judge from a third family. Method, decision rules and results (pending the keys):
+[docs/experiments/E6-llms.md](experiments/E6-llms.md).
 Optionally add one more provider branch in `llm/providers.py` (OpenAI or Anthropic Claude) to show
 that the factory really is swappable.
 

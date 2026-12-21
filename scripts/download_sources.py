@@ -9,6 +9,10 @@ Rules:
 - Without ``--update-hashes`` a hash mismatch is an error (the file is not overwritten).
 - Entries marked ``manual: true`` are never fetched: their hosts block scripted clients. Save
   them by hand as ``<dest>/<id>.pdf``; the hash check still applies.
+- A host that sends its certificate without the intermediate (egazette.gov.in does) fails on
+  Linux, where OpenSSL doesn't fetch missing issuers as Windows and macOS do. The missing
+  certificates are then fetched from the AIA URLs in the chain itself, and the download is tried
+  again with them. Verification stays on: the chain must still end at a root the machine trusts.
 
 See docs/03-local-setup.md § 3.7.
 """
@@ -25,6 +29,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import httpx
 import truststore
@@ -41,6 +46,8 @@ TIMEOUT = httpx.Timeout(60.0, connect=15.0)
 RETRIES = 3
 BACKOFF_SECONDS = 2.0
 CHUNK_BYTES = 1 << 16
+MAX_AIA_HOPS = 4
+_MISSING_ISSUER = "unable to get local issuer certificate"
 
 Status = Literal["skipped", "downloaded", "hashed", "manual", "mismatch", "failed"]
 
@@ -78,11 +85,78 @@ def subset_ids(name: str, path: Path = SUBSETS) -> set[str]:
     return set(ids)
 
 
+def incomplete_chain(e: Exception) -> bool:
+    """The server's certificate chain is missing an intermediate (or the root is unknown)."""
+    return isinstance(e, httpx.ConnectError) and _MISSING_ISSUER in str(e)
+
+
 def _retryable(e: httpx.HTTPError) -> bool:
     if isinstance(e, httpx.HTTPStatusError):
         code = e.response.status_code
         return code >= 500 or code == 429  # 403/404 won't fix themselves: don't hammer the host
-    return isinstance(e, httpx.TransportError)
+    return isinstance(e, httpx.TransportError) and not incomplete_chain(e)
+
+
+def _http_get(url: str) -> bytes:
+    r = httpx.get(url, timeout=TIMEOUT, follow_redirects=True)
+    r.raise_for_status()
+    return r.content
+
+
+def missing_issuers(leaf_pem: str, get: Callable[[str], bytes] = _http_get) -> list[str]:
+    """PEM of each intermediate above ``leaf_pem``, followed through the "CA Issuers" URL in each
+    certificate's Authority Information Access extension (RFC 5280 § 4.2.2.1), until a root, a
+    certificate without that URL, or MAX_AIA_HOPS. Roots are left out: AIA URLs are plain HTTP,
+    so trust must still come from a root already in the OS store."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives.serialization import Encoding
+    from cryptography.x509.oid import AuthorityInformationAccessOID
+
+    cert = x509.load_pem_x509_certificate(leaf_pem.encode())
+    issuers: list[str] = []
+    for _ in range(MAX_AIA_HOPS):
+        if cert.issuer == cert.subject:
+            break
+        try:
+            aia = cert.extensions.get_extension_for_class(x509.AuthorityInformationAccess)
+        except x509.ExtensionNotFound:
+            break
+        urls = [
+            d.access_location.value
+            for d in aia.value
+            if d.access_method == AuthorityInformationAccessOID.CA_ISSUERS
+            and str(d.access_location.value).startswith(("http://", "https://"))
+        ]
+        if not urls:
+            break
+        data = get(urls[0])
+        cert = (
+            x509.load_pem_x509_certificate(data)
+            if data.lstrip().startswith(b"-----BEGIN")
+            else x509.load_der_x509_certificate(data)
+        )
+        if cert.issuer == cert.subject:
+            break  # a root: never trust one fetched over HTTP; it must be in the OS store
+        issuers.append(cert.public_bytes(Encoding.PEM).decode())
+    return issuers
+
+
+def completing_client(
+    client: httpx.Client,
+    url: str,
+    *,
+    server_cert: Callable[..., str] = ssl.get_server_certificate,
+    get: Callable[[str], bytes] = _http_get,
+) -> httpx.Client:
+    """A client like ``client`` that also knows the issuers ``url``'s server left out. Trust still
+    comes from the machine's root store: the fetched certificates only fill the gap."""
+    parts = urlsplit(url)
+    leaf = server_cert((parts.hostname, parts.port or 443), timeout=15)  # read, not trusted
+    tls = ssl.create_default_context()  # the OS root store
+    tls.load_verify_locations(cadata="".join(missing_issuers(leaf, get)))
+    return httpx.Client(
+        headers=client.headers, timeout=client.timeout, follow_redirects=True, verify=tls
+    )
 
 
 def fetch(
@@ -138,8 +212,14 @@ def process(
         return Result(sid, "manual", expected, f"save by hand from {source['url']} as {target}")
 
     try:
-        fetch(client, source["url"], target, sleep=sleep)
-    except (httpx.HTTPError, ValueError) as e:
+        try:
+            fetch(client, source["url"], target, sleep=sleep)
+        except httpx.ConnectError as e:
+            if not incomplete_chain(e):
+                raise
+            with completing_client(client, source["url"]) as completed:
+                fetch(completed, source["url"], target, sleep=sleep)
+    except (httpx.HTTPError, ValueError, OSError) as e:
         return Result(sid, "failed", expected, str(e))
 
     actual = sha256_of(target)
