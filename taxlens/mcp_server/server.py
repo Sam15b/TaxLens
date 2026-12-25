@@ -145,6 +145,69 @@ def build_server(
         original text. Detection is automatic and can miss things, names above all."""
         return await api.post("/redact", {"text": text, "mode": mode})
 
+    @mcp.tool(title="Compute income tax", annotations=READ_ONLY)
+    async def compute_income_tax(
+        gross_income: Annotated[
+            float,
+            Field(ge=0, description="Total annual income in rupees: 14 lakh is 1400000"),
+        ],
+        regime: Annotated[
+            Literal["new", "old"], Field(description="new is the default regime (s. 115BAC)")
+        ] = "new",
+        tax_year: Annotated[
+            str, Field(pattern=r"^\d{4}-\d{2}$", description="Financial year, e.g. 2025-26")
+        ] = "2025-26",
+        is_salaried: Annotated[
+            bool, Field(description="Salary or pension income gets the standard deduction")
+        ] = True,
+        deductions: Annotated[
+            dict[str, float] | None,
+            Field(
+                description="Old regime only: rupees per section, with the keys 80C and 80D_self "
+                "for those two (their legal caps are applied; any other key counts in full)"
+            ),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Compute a resident individual's Indian income tax from the slab rules, exactly and
+        without an LLM. Ask the user for the annual income if you don't know it; never guess it.
+
+        Returns `total_tax` in rupees with the slab-by-slab `breakdown`, and `basis`, which says
+        what the figure leaves out (surcharge above 50 lakh, capital gains): pass that on."""
+        body = {
+            "gross_income": gross_income,
+            "regime": regime,
+            "tax_year": tax_year,
+            "is_salaried": is_salaried,
+            "deductions": deductions or {},
+        }
+        return await api.post("/calculate", body)
+
+    @mcp.tool(title="Review a document", annotations=READ_ONLY)
+    async def review_document(
+        document_id: Annotated[
+            str,
+            Field(min_length=1, max_length=64, description="The id POST /ingest returned"),
+        ],
+        focus: Annotated[
+            str | None,
+            Field(
+                min_length=3,
+                max_length=1000,
+                description="What to check, e.g. whether the TDS rate is right. Optional",
+            ),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Review a client document (TDS certificate, notice, invoice, agreement...) that is
+        already uploaded to the workspace and indexed. This tool cannot upload one.
+
+        Returns a `summary` and `findings`, most severe first, each citing the tax provisions in
+        `citations`. Personal data stays masked as placeholders like <IN_PAN_1>. A `not_indexed`
+        error means indexing is still running, or failed."""
+        if not api.workspace_id:
+            raise ToolError("no_workspace: the operator must set TAXLENS_WORKSPACE_ID to review")
+        body = {"document_id": document_id, "focus": focus}
+        return await api.post("/review", body, in_workspace=True)
+
     return mcp
 
 
