@@ -189,6 +189,19 @@ uv run alembic upgrade head; uv run uvicorn taxlens.main:app --reload
 
 Full setup: [docs/03-local-setup.md](docs/03-local-setup.md).
 
+## Use it from an AI agent (MCP)
+
+An MCP server gives any MCP client four tools: `ask_tax_question`, `compute_income_tax`,
+`redact_pii` and `review_document`. It only calls the REST API with a service token, so the agent
+gets the same scopes, workspace checks, masking and audit log as any other user.
+
+```powershell
+uv run python -m scripts.create_user --email mcp@example.com --service --workspace "Client A"
+uv run python -m scripts.issue_token --email mcp@example.com --scope ask --scope redact --scope review
+```
+
+Then add the server to your client's config: [MCP setup](docs/09-extensions.md#93-mcp-server).
+
 ## Project layout
 
 ```text
@@ -209,7 +222,7 @@ Details: [docs/02-project-structure.md](docs/02-project-structure.md).
 |---|---|
 | [Architecture](docs/01-architecture.md) | System design, Pinecone hybrid search, data model, decisions |
 | [Build guide](docs/04-build-guide.md) | 5-week plan with code skeletons |
-| [API reference](docs/05-api-reference.md) | `/ask`, `/review`, `/redact`, `/ingest` contracts |
+| [API reference](docs/05-api-reference.md) | `/ask`, `/calculate`, `/review`, `/redact`, `/ingest` contracts |
 | [Evaluation](docs/06-evaluation.md) | Golden set, metrics, CI eval gate |
 | [Security & compliance](docs/07-security-compliance.md) | PII masking, isolation, audit, prompt injection |
 | [Deployment & CI/CD](docs/08-deployment-cicd.md) | Azure (free tiers) + GitHub Actions |
