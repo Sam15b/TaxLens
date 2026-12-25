@@ -861,7 +861,8 @@ passes; merge to `main` deploys a new revision; uploading to `public/` triggers 
 - [x] Backend benchmark: eval metrics + p50/p95 latency per backend → table in README
       (Qdrant and Oracle measured; the Pinecone row and the answer metrics need the keys, #29)
 - [x] LLM comparison (E6) runner and write-up (the run needs the keys and Ollama, #29)
-- [ ] `mcp_server/server.py` + connect it to your Hermes agent
+- [x] `mcp_server/server.py` over stdio, and `POST /calculate`
+- [ ] Connect it to your Hermes agent (day 29)
 - [ ] README: pitch, architecture diagram, eval results, screenshots (Swagger, Phoenix, CI gate),
       "how to run in 5 minutes", limitations
 - [ ] Record a 2-minute demo video
@@ -900,6 +901,16 @@ Details: [Extensions](09-extensions.md).
 > the intermediate, which had kept CI from ever downloading the Income-tax Act, 2025. Still to do
 > (#29): the Pinecone row, the answer columns (`--full`) and the E6 run, which need the keys and a
 > running Ollama; no default changed, since nothing clearly won (plan commit 5 waits for E6).
+>
+> **Progress (2026-12-25):** day 28 is done in code. `python -m taxlens.mcp_server.server` serves
+> four tools over stdio with the `mcp` 2.x SDK (`MCPServer`, not the 1.x `FastMCP`):
+> `ask_tax_question`, `redact_pii`, `compute_income_tax` and `review_document`. Each one is a single
+> REST call with a service token, so scopes, workspace checks, masking, rate limits and the audit
+> log apply; failures come back as one-line tool errors. The new `POST /calculate` runs the tax
+> calculator without an LLM. The MCP Inspector lists the tools and calls them against a local API
+> ([setup](09-extensions.md#93-mcp-server)). Still to do (#29): the demo's cited answer from
+> `ask_tax_question` on the real corpus, which needs the LLM and Pinecone keys; so far it is shown
+> with a fake model in the end-to-end test. Streamable HTTP and Hermes are day 29.
 
 **Definition of done:** a fresh clone → `docker compose up` → seeded → cited answer in under 10
 minutes, following only the README.

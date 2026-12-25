@@ -64,7 +64,9 @@ names, phone numbers) **before** any text reaches an LLM.
 > backends on the same corpus and questions, measured on real Qdrant and Oracle servers in CI
 > ([vector backends](#vector-backends)), and an E6 runner comparing Gemini, Groq-Llama and a local
 > Llama with identical retrieval and one judge ([answer models](#answer-models-e6)); the Pinecone
-> row and the LLM numbers wait for the keys. Next: day 28, the MCP server
+> row and the LLM numbers wait for the keys. Day 28: an MCP server gives AI agents four TaxLens
+> tools through the REST API ([setup](#use-it-from-an-ai-agent-mcp)), and `POST /calculate` computes
+> tax without an LLM. Next: day 29, the Hermes agent and a reranking experiment
 > ([progress](docs/04-build-guide.md#week-5--extensions-and-polish)).
 
 ## Why it's interesting
