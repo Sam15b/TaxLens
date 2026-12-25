@@ -12,7 +12,7 @@ from taxlens import __version__
 from taxlens.api.errors import install_error_handlers
 from taxlens.api.middleware import BodySizeLimitMiddleware, RequestIdMiddleware
 from taxlens.api.ratelimit import install_rate_limits
-from taxlens.api.routes import admin, ask, auth, health, ingest, redact, review
+from taxlens.api.routes import admin, ask, auth, calculate, health, ingest, redact, review
 from taxlens.config import settings
 from taxlens.logging_config import configure_logging
 from taxlens.observability.tracing import setup_tracing
@@ -45,6 +45,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(ask.router)
+    app.include_router(calculate.router)
     app.include_router(redact.router)
     app.include_router(ingest.router)
     app.include_router(review.router)

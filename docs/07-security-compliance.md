@@ -281,7 +281,7 @@ Append-only, enforced below the application code in both backends:
 | `at` | `2026-11-02T09:15:03Z` |
 | `request_id` / `trace_id` | links to Phoenix |
 | `user_id`, `workspace_id` | |
-| `action` | `ask`, `review`, `ingest`, `redact`, `login`, `login_failed`, `unmask`, `refused_injection` |
+| `action` | `ask`, `review`, `ingest`, `redact`, `calculate`, `login`, `login_failed`, `unmask`, `refused_injection` |
 | `resource_id` | document id |
 | `request_hash` | sha256 of the masked question, never raw text |
 | `pii_entity_counts` | `{"IN_PAN": 1, "PERSON": 2}` |
@@ -304,7 +304,7 @@ exactly one row, whatever happened:
   used up the limit are in the log).
 - **Partition.** The workspace the route confirmed; for a refused `X-Workspace-Id`, that
   workspace if it exists, so the attempt shows in the tenant's own history; otherwise `_system`,
-  which also holds `login`, `login_failed` and `redact`. Ids starting with `_` can't be created,
+  which also holds `login`, `login_failed`, `redact` and `calculate`. Ids starting with `_` can't be created,
   so a made-up header never opens a partition.
 - **Content.** `request_hash` is the sha256 of the masked question (or of the redacted text);
   `pii_entity_counts` comes from the input guard. `prompt_tokens` / `completion_tokens` are summed

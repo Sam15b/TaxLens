@@ -19,6 +19,7 @@ AuditAction = Literal[
     "review",
     "ingest",
     "redact",
+    "calculate",
     "login",
     "login_failed",
     "unmask",

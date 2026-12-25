@@ -1,13 +1,15 @@
 """Request and response models (docs/05-api-reference.md § 5.8)."""
 
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from taxlens.agent.prompts import DISCLAIMER
 from taxlens.retrieval.base import SearchFilters
 from taxlens.storage.models import DocStatus
+from taxlens.tools.tax_calculator import TaxInput
 
 DocTypeIn = Literal["act", "rules", "circular", "notification", "client_doc"]
 
@@ -74,6 +76,30 @@ class AskResponse(BaseModel):
     prompt_version: str
     model: str
     calculation: TaxResultOut | None = None  # route "calc" only
+
+
+MAX_AMOUNT = 10**12  # rupees; far above any income, and well within Decimal's precision
+
+
+class CalculateRequest(TaxInput):
+    """The calculator's own input, with an upper bound on the amounts."""
+
+    gross_income: Decimal = Field(
+        ge=0, le=MAX_AMOUNT, description="Total annual income in rupees, before deductions"
+    )
+
+    @field_validator("deductions")
+    @classmethod
+    def _bounded(cls, value: dict[str, Decimal]) -> dict[str, Decimal]:
+        if any(abs(amount) > MAX_AMOUNT for amount in value.values()):
+            raise ValueError(f"each deduction must be at most {MAX_AMOUNT}")
+        return value
+
+
+class CalculateResponse(TaxResultOut):
+    basis: str
+    """The rules used and what they leave out (surcharge, capital gains)."""
+    disclaimer: str = DISCLAIMER
 
 
 class RedactRequest(BaseModel):

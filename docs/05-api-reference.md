@@ -296,7 +296,8 @@ class RedactRequest(BaseModel):
 
 `GET /admin/audit?workspace_id=<id>&limit=100` lists one workspace's audit log, newest first
 (`limit` 1–500). No membership is needed: this is the one deliberate cross-tenant read, one
-partition per call. `workspace_id=_system` lists logins, failed logins and redactions. A user
+partition per call. `workspace_id=_system` lists logins, failed logins, redactions and
+calculations. A user
 without the `admin` scope gets 403, and reading is itself audited as `read_audit`.
 
 ```json
@@ -327,3 +328,45 @@ without the `admin` scope gets 403, and reading is itself audited as `read_audit
 
 Rows never hold request text: `request_hash` is the sha256 of the masked text. See
 [Security § 7.6](07-security-compliance.md#76-audit-log).
+
+## 5.10 `POST /calculate`. Scope: `ask`
+
+The tax calculator without the LLM, for callers that already have the figures (the MCP server's
+`compute_income_tax` uses it). Only `gross_income` is required; the other values below are the
+defaults, except `deductions`, which only the old regime uses.
+
+```json
+{
+  "gross_income": 1400000,
+  "regime": "new",            // new | old
+  "tax_year": "2025-26",
+  "is_salaried": true,
+  "deductions": { "80C": 150000 }
+}
+```
+
+`200 OK`
+
+```json
+{
+  "tax_year": "2025-26",
+  "regime": "new",
+  "gross_income": 1400000,
+  "standard_deduction": 75000,
+  "deductions": 0,
+  "taxable_income": 1325000,
+  "tax_before_rebate": 78750,
+  "rebate": 0,
+  "cess": 3150,
+  "total_tax": 81900,
+  "rules_source": "Finance Act, 2025",
+  "breakdown": [ { "lower": 0, "upper": 400000, "rate": 0.0, "tax": 0 }, "..." ],
+  "basis": "Slab rates and rebate per the Finance Act, 2025, for a resident individual below 60. Surcharge ...",
+  "disclaimer": "Informational only. Not legal or tax advice."
+}
+```
+
+Show `basis` with the figures: it says what they leave out (surcharge above ₹50 lakh, capital
+gains). `422 unsupported_tax_year` names the years that have rules. Amounts over ₹10¹² are a 422
+`validation_error`. Audited as `calculate` under `_system`, without a `request_hash`: a few round
+numbers could be guessed back from it.

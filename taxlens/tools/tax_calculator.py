@@ -107,6 +107,15 @@ def _rebate(tax: Decimal, taxable: Decimal, rule: dict[str, Any]) -> Decimal:
     return Decimal(0)
 
 
+def describe_basis(r: TaxResult) -> str:
+    """What the figures rest on and what they leave out. Show it wherever the numbers are shown."""
+    return (
+        f"Slab rates and rebate per the {r.rules_source}, for a resident individual "
+        "below 60. Surcharge (income above ₹50 lakh) and special-rate income such as capital "
+        "gains are not included."
+    )
+
+
 def compute_tax(inp: TaxInput) -> TaxResult:
     rules = load_rules(inp.tax_year)
     r = rules["regimes"][inp.regime]
