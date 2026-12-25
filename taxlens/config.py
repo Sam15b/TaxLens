@@ -6,7 +6,7 @@ See docs/02-project-structure.md § 2.3.
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import AnyHttpUrl, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Provider = Literal["gemini", "groq", "ollama"]
@@ -116,6 +116,19 @@ class Settings(BaseSettings):
         if self.app_env == "prod" and len(secret.encode()) < 32:  # also rejects "change-me"
             raise ValueError("JWT_SECRET must be set to a random value of at least 32 bytes")
         return self
+
+
+class McpSettings(BaseSettings):
+    """The MCP server's settings (taxlens/mcp_server). Separate from ``Settings``: it is a client
+    of the API, often on another machine, and needs none of the API's own configuration."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="TAXLENS_", env_file=".env", env_ignore_empty=True, extra="ignore"
+    )
+
+    api_url: AnyHttpUrl = AnyHttpUrl("http://localhost:8000")
+    service_token: SecretStr  # from scripts/issue_token.py
+    workspace_id: str | None = Field(default=None, max_length=64)  # None: the public corpus only
 
 
 @lru_cache
