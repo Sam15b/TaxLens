@@ -118,7 +118,7 @@ TaxLens/
 │   │
 │   └── mcp_server/
 │       ├── __init__.py
-│       └── server.py           # FastMCP tools -> calls the REST API
+│       └── server.py           # MCP tools (stdio) -> calls the REST API
 │
 ├── migrations/                 # Alembic — SQLite schema only (Cosmos containers come from infra/)
 │   ├── env.py

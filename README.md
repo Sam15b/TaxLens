@@ -64,7 +64,9 @@ names, phone numbers) **before** any text reaches an LLM.
 > backends on the same corpus and questions, measured on real Qdrant and Oracle servers in CI
 > ([vector backends](#vector-backends)), and an E6 runner comparing Gemini, Groq-Llama and a local
 > Llama with identical retrieval and one judge ([answer models](#answer-models-e6)); the Pinecone
-> row and the LLM numbers wait for the keys. Next: day 28, the MCP server
+> row and the LLM numbers wait for the keys. Day 28: an MCP server gives AI agents four TaxLens
+> tools through the REST API ([setup](#use-it-from-an-ai-agent-mcp)), and `POST /calculate` computes
+> tax without an LLM. Next: day 29, the Hermes agent and a reranking experiment
 > ([progress](docs/04-build-guide.md#week-5--extensions-and-polish)).
 
 ## Why it's interesting
@@ -189,6 +191,19 @@ uv run alembic upgrade head; uv run uvicorn taxlens.main:app --reload
 
 Full setup: [docs/03-local-setup.md](docs/03-local-setup.md).
 
+## Use it from an AI agent (MCP)
+
+An MCP server gives any MCP client four tools: `ask_tax_question`, `compute_income_tax`,
+`redact_pii` and `review_document`. It only calls the REST API with a service token, so the agent
+gets the same scopes, workspace checks, masking and audit log as any other user.
+
+```powershell
+uv run python -m scripts.create_user --email mcp@example.com --service --workspace "Client A"
+uv run python -m scripts.issue_token --email mcp@example.com --scope ask --scope redact --scope review
+```
+
+Then add the server to your client's config: [MCP setup](docs/09-extensions.md#93-mcp-server).
+
 ## Project layout
 
 ```text
@@ -209,7 +224,7 @@ Details: [docs/02-project-structure.md](docs/02-project-structure.md).
 |---|---|
 | [Architecture](docs/01-architecture.md) | System design, Pinecone hybrid search, data model, decisions |
 | [Build guide](docs/04-build-guide.md) | 5-week plan with code skeletons |
-| [API reference](docs/05-api-reference.md) | `/ask`, `/review`, `/redact`, `/ingest` contracts |
+| [API reference](docs/05-api-reference.md) | `/ask`, `/calculate`, `/review`, `/redact`, `/ingest` contracts |
 | [Evaluation](docs/06-evaluation.md) | Golden set, metrics, CI eval gate |
 | [Security & compliance](docs/07-security-compliance.md) | PII masking, isolation, audit, prompt injection |
 | [Deployment & CI/CD](docs/08-deployment-cicd.md) | Azure (free tiers) + GitHub Actions |

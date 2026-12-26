@@ -276,106 +276,105 @@ that the factory really is swappable.
 
 ## 9.3 MCP server
 
-Expose TaxLens to any MCP client, including your Hermes agent.
+`taxlens/mcp_server/server.py` exposes TaxLens to any MCP client, including your Hermes agent.
 
 **Design rule:** the MCP server is a **thin client of the REST API**. It authenticates with a
-service account JWT, so auth, workspace checks, PII masking and audit logging all still apply.
-There is no second path into the data.
+service account's token, so auth, workspace checks, PII masking, rate limits and audit logging all
+still apply. There is no second path into the data.
 
-```python
-# taxlens/mcp_server/server.py
-import os
-import httpx
-from mcp.server.fastmcp import FastMCP
+| Tool | API call | Scope | Arguments |
+|------|----------|-------|-----------|
+| `ask_tax_question` | `POST /ask` | `ask` | `question`, `act` (one of the corpus's three Acts) |
+| `redact_pii` | `POST /redact` | `redact` | `text`, `mode` |
+| `compute_income_tax` | `POST /calculate` (no LLM) | `ask` | `gross_income`, `regime`, `tax_year`, `is_salaried`, `deductions` |
+| `review_document` | `POST /review` | `review` | `document_id` (already ingested), `focus` |
 
-API = os.environ.get("TAXLENS_API_URL", "http://localhost:8000")
-TOKEN = os.environ["TAXLENS_SERVICE_TOKEN"]
-WORKSPACE = os.environ["TAXLENS_WORKSPACE_ID"]
+Each tool returns the API's JSON as structured content. A failure is an error result
+(`is_error: true`) with one line the agent can act on, never a traceback:
 
-mcp = FastMCP("taxlens")
-
-def _client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(base_url=API, timeout=60, headers={
-        "Authorization": f"Bearer {TOKEN}", "X-Workspace-Id": WORKSPACE})
-
-@mcp.tool()
-async def ask_tax_question(question: str, act: str | None = None) -> dict:
-    """Answer a question about Indian tax law (Income-tax Acts 1961/2025, CBDT circulars,
-    GST notifications). Returns an answer with citations [S1].. and their sources."""
-    body = {"question": question, "filters": {"act": act} if act else None}
-    async with _client() as c:
-        r = await c.post("/ask", json=body)
-        r.raise_for_status()
-        return r.json()
-
-@mcp.tool()
-async def redact_pii(text: str) -> dict:
-    """Mask Indian PII (PAN, Aadhaar, GSTIN, phone, names) in text. No LLM involved."""
-    async with _client() as c:
-        r = await c.post("/redact", json={"text": text})
-        r.raise_for_status()
-        return r.json()
-
-@mcp.tool()
-async def compute_income_tax(gross_income: float, regime: str = "new",
-                             tax_year: str = "2025-26", is_salaried: bool = True) -> dict:
-    """Compute Indian income tax deterministically from versioned slab rules."""
-    q = f"Compute tax: gross income {gross_income}, {regime} regime, tax year {tax_year}, " \
-        f"{'salaried' if is_salaried else 'not salaried'}"
-    async with _client() as c:
-        r = await c.post("/ask", json={"question": q})
-        r.raise_for_status()
-        return r.json()
-
-@mcp.tool()
-async def review_document(document_id: str, focus: str | None = None) -> dict:
-    """Review an already-ingested client document and return findings with citations."""
-    async with _client() as c:
-        r = await c.post("/review", json={"document_id": document_id, "focus": focus})
-        r.raise_for_status()
-        return r.json()
-
-if __name__ == "__main__":
-    transport = os.environ.get("MCP_TRANSPORT", "stdio")      # stdio | streamable-http
-    mcp.run(transport=transport)
+```text
+Error executing tool ask_tax_question: rate_limited (HTTP 429): Too many requests; try again later. Retry after 12 seconds [request_id: 7c1f...]
 ```
 
-`compute_income_tax` currently goes through `/ask` routing. A cleaner option is a dedicated
-`POST /calculate` endpoint that takes `TaxInput` directly; add it if Hermes uses the tool often.
+Besides the API's own codes there are `api_unreachable`, `timeout` (180 s), `bad_response` and
+`http_error` (the answer didn't come from TaxLens, e.g. a proxy's error page) and `no_workspace`.
 
-Running it:
+### Set it up
+
+1. **A service user**, member of the one workspace the agent may use. The script prints the
+   workspace id when it creates the workspace; for an existing one, get it with
+   `uv run python -c "from scripts.create_user import workspace_id_for as f; print(f('Client A'))"`.
+   Leave `--workspace` out for the public corpus only.
+
+   ```powershell
+   uv run python -m scripts.create_user --email mcp@example.com --service --workspace "Client A"
+   ```
+
+2. **A service token.** It lists the workspaces the user belongs to *now*, so issue it after step 1.
+   It is signed with `JWT_SECRET`, which must be the API's own and at least 32 bytes long.
+
+   ```powershell
+   uv run python -m scripts.issue_token --email mcp@example.com --scope ask --scope redact --scope review --days 90
+   ```
+
+   A login token (`POST /auth/token`) works too, but expires after `JWT_EXPIRE_MINUTES` (60).
+   To revoke a token early, deactivate the user: every request checks.
+
+3. **The client config.** The client starts the server as a subprocess. Most clients use this JSON
+   shape; adapt it to your Hermes agent's format:
+
+   ```json
+   {
+     "mcpServers": {
+       "taxlens": {
+         "command": "uv",
+         "args": ["--directory", "E:/TaxLens", "run", "python", "-m", "taxlens.mcp_server.server"],
+         "env": {
+           "TAXLENS_API_URL": "http://localhost:8000",
+           "TAXLENS_SERVICE_TOKEN": "<the token from step 2>",
+           "TAXLENS_WORKSPACE_ID": "<the workspace id from step 1; leave out for public only>"
+         }
+       }
+     }
+   }
+   ```
+
+   The token is a password: keep this file out of git. The same names work in `.env`. Use an
+   `https://` URL for an API on another machine, since the token goes with every request.
+
+To try the tools by hand with the API running, use the MCP Inspector (it needs Node.js). It doesn't
+pass the shell's variables on to the server, so give them with `-e`, or put them in `.env`:
 
 ```powershell
-# local, stdio (most MCP clients launch it as a subprocess)
-uv run python -m taxlens.mcp_server.server
-
-# inspect / debug the tools interactively
-uv run mcp dev taxlens/mcp_server/server.py
+npx @modelcontextprotocol/inspector -e TAXLENS_SERVICE_TOKEN=$token uv run python -m taxlens.mcp_server.server
+# without the browser UI
+npx @modelcontextprotocol/inspector --cli -e TAXLENS_SERVICE_TOKEN=$token uv run python -m taxlens.mcp_server.server `
+  --method tools/call --tool-name compute_income_tax --tool-arg gross_income=1400000
 ```
 
-Generic MCP client config (adapt it to your Hermes agent's config format):
+### SDK version
 
-```json
-{
-  "mcpServers": {
-    "taxlens": {
-      "command": "uv",
-      "args": ["--directory", "E:/TaxLens", "run", "python", "-m", "taxlens.mcp_server.server"],
-      "env": {
-        "TAXLENS_API_URL": "http://localhost:8000",
-        "TAXLENS_SERVICE_TOKEN": "<POST /auth/token as the user made with scripts/create_user.py --service>",
-        "TAXLENS_WORKSPACE_ID": "<workspace uuid>"
-      }
-    }
-  }
-}
-```
+The server uses the `mcp` SDK **2.x** (locked at 2.3.0). Most examples online are for 1.x:
 
-Tokens expire after `JWT_EXPIRE_MINUTES` (60 by default), so a long-running server should log in
-again as the service user rather than rely on one pasted token.
+| 1.x | 2.x |
+|-----|-----|
+| `from mcp.server.fastmcp import FastMCP` | `from mcp.server import MCPServer` |
+| any exception's text reaches the model | only `ToolError`'s does; others become a generic message |
+| `result.isError`, `structuredContent` | `result.is_error`, `structured_content` (the wire format is unchanged) |
+| in-memory test helpers | `async with Client(server) as client:` |
 
-For remote use, run it with `MCP_TRANSPORT=streamable-http` as another Container App behind
-authentication. Never expose an unauthenticated MCP endpoint.
+### stdio or streamable HTTP
 
-Tests: unit-test each tool with `httpx.MockTransport`. Then add one end-to-end test that starts the
-API (TestClient) and calls the tools through an MCP client session.
+| | stdio (built) | streamable HTTP (day 29) |
+|---|---|---|
+| Runs as | a subprocess of the client, on the same machine | a service that remote clients connect to |
+| Who can call it | whoever can start the process | anyone who can reach the port |
+| Authentication | none of its own; the service token protects the API | needs a bearer token on the MCP endpoint itself |
+
+Only stdio is available so far. Everyone who reaches the server acts as its service user, so an
+HTTP endpoint without authentication would hand that user's workspace to the network: it isn't
+offered until the endpoint has its own token.
+
+Tests (`tests/unit/test_mcp_server.py`): every tool goes through a real MCP client session against
+`httpx.MockTransport` (headers, payloads, error mapping), then against the real app in process, and
+once as a stdio subprocess.

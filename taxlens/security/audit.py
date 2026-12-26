@@ -21,8 +21,8 @@ from taxlens.storage.models import AuditAction, AuditEvent, AuditOutcome
 log = logging.getLogger(__name__)
 
 SYSTEM_WORKSPACE_ID = "_system"
-"""Audit partition for actions outside any workspace (login, redact) and for requests that named a
-workspace that doesn't exist. Workspace ids that start with ``_`` are never created."""
+"""Audit partition for actions outside any workspace (login, redact, calculate) and for requests
+that named a workspace that doesn't exist. Workspace ids that start with ``_`` are never created."""
 
 
 def request_hash(masked_text: str) -> str:

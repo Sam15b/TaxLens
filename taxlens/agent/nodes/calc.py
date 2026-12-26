@@ -19,6 +19,7 @@ from taxlens.tools.tax_calculator import (
     TaxResult,
     UnsupportedTaxYearError,
     compute_tax,
+    describe_basis,
 )
 
 DEFAULT_CLARIFICATION = (
@@ -54,6 +55,7 @@ def inr(amount: Decimal) -> str:
 
 
 def format_answer(r: TaxResult) -> str:
+    basis = describe_basis(r)
     lines = [
         f"Estimated income tax for FY {r.tax_year} under the {r.regime} regime: "
         f"**{inr(r.total_tax)}** (including 4% cess).",
@@ -74,9 +76,7 @@ def format_answer(r: TaxResult) -> str:
     lines.append(f"- Health and education cess: {inr(r.cess)}")
     lines += [
         "",
-        f"Source: slab rates and rebate per the {r.rules_source}, for a resident individual "
-        "below 60. Surcharge (income above ₹50 lakh) and special-rate income such as capital "
-        "gains are not included.",
+        f"Source: {basis[0].lower()}{basis[1:]}",
     ]
     return "\n".join(lines)
 
