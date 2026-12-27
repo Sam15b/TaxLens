@@ -57,6 +57,12 @@ class Settings(BaseSettings):
     hybrid_alpha: float = 0.5  # 1 = dense only, 0 = sparse only
     retrieval_k: int = 8
     section_boost: bool = True  # second, section-filtered query merged by RRF
+    # Reranking (taxlens/retrieval/rerank.py, experiment E8): the store returns this many
+    # candidates, a cross-encoder orders them, and the best RETRIEVAL_K are kept.
+    rerank: Literal["none", "pinecone", "local"] = "none"
+    rerank_candidates: int = Field(default=20, ge=1, le=100)  # 100 = Pinecone's limit per request
+    rerank_local_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"  # FastEmbed, 80 MB
+    rerank_pinecone_model: str = "bge-reranker-v2-m3"  # Starter plan: 500 requests a month
     # Qdrant (docs/09-extensions.md § 9.1): a server URL, or ":memory:" for the in-process mode
     # (one process only, nothing kept: tests and quick demos).
     qdrant_url: str = "http://localhost:6333"

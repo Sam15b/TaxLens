@@ -31,6 +31,14 @@ def _sparse() -> None:
     (embed_bm25 if settings.vector_backend == "qdrant" else embed_sparse)(["warm-up"])
 
 
+def _reranker() -> None:
+    from taxlens.config import settings
+    from taxlens.retrieval.rerank import get_cross_encoder
+
+    if settings.rerank == "local":
+        get_cross_encoder()
+
+
 def _masker() -> None:
     from taxlens.security.pii import get_masker
 
@@ -52,6 +60,7 @@ def _llm_clients() -> None:
 STEPS: dict[str, Callable[[], object]] = {
     "dense model": _dense,
     "sparse model": _sparse,
+    "reranker": _reranker,
     "PII masker": _masker,
     "graph": _graph,
     "LLM clients": _llm_clients,
