@@ -66,7 +66,9 @@ names, phone numbers) **before** any text reaches an LLM.
 > Llama with identical retrieval and one judge ([answer models](#answer-models-e6)); the Pinecone
 > row and the LLM numbers wait for the keys. Day 28: an MCP server gives AI agents four TaxLens
 > tools through the REST API ([setup](#use-it-from-an-ai-agent-mcp)), and `POST /calculate` computes
-> tax without an LLM. Next: day 29, the Hermes agent and a reranking experiment
+> tax without an LLM. Day 29: the MCP server over HTTP behind its own token, and optional reranking,
+> measured and left off ([E8](docs/experiments/E8-rerank.md)); the Hermes agent run waits for the
+> keys. Next: day 30, the release
 > ([progress](docs/04-build-guide.md#week-5--extensions-and-polish)).
 
 ## Why it's interesting
