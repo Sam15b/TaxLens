@@ -131,6 +131,28 @@ class McpSettings(BaseSettings):
     workspace_id: str | None = Field(default=None, max_length=64)  # None: the public corpus only
 
 
+class McpTransportSettings(BaseSettings):
+    """How MCP clients reach the MCP server: stdio, or HTTP behind a bearer token of its own."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="MCP_", env_file=".env", env_ignore_empty=True, extra="ignore"
+    )
+
+    transport: Literal["stdio", "streamable-http"] = "stdio"
+    # What clients send to this server. Not the service token: that one never leaves the server.
+    auth_token: SecretStr | None = None
+    host: str = "127.0.0.1"
+    port: int = Field(default=8090, ge=1, le=65535)
+
+    @model_validator(mode="after")
+    def _http_needs_a_token(self) -> "McpTransportSettings":
+        """Everyone who reaches the endpoint acts as its service user, so there is no open mode."""
+        token = self.auth_token.get_secret_value() if self.auth_token else ""
+        if self.transport == "streamable-http" and len(token.encode()) < 32:
+            raise ValueError("MCP_AUTH_TOKEN must be a random value of at least 32 bytes")
+        return self
+
+
 @lru_cache
 def get_settings() -> Settings:
     return Settings()

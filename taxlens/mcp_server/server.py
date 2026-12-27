@@ -1,4 +1,4 @@
-"""MCP server exposing TaxLens tools over stdio: a thin client of the REST API (docs/09 § 9.3).
+"""MCP server exposing TaxLens tools: a thin client of the REST API (docs/09 § 9.3).
 
     uv run python -m taxlens.mcp_server.server
 
@@ -8,9 +8,14 @@ touches the data directly (ADR-7).
 
 The settings are ``TAXLENS_API_URL``, ``TAXLENS_SERVICE_TOKEN`` and ``TAXLENS_WORKSPACE_ID``. The
 tool docstrings and parameter descriptions are what the calling agent reads to choose a tool, so
-write them for it. stdout carries the protocol: never print to it (logs go to stderr).
+write them for it.
+
+``MCP_TRANSPORT`` picks how clients connect: ``stdio`` (default), where stdout carries the protocol,
+so never print to it (logs go to stderr), or ``streamable-http`` on ``MCP_HOST``:``MCP_PORT``
+``/mcp``, where every request must carry ``MCP_AUTH_TOKEN``.
 """
 
+import secrets
 import sys
 from typing import Annotated, Any, Literal
 
@@ -19,9 +24,12 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field, ValidationError
+from starlette.datastructures import Headers
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from taxlens import __version__
-from taxlens.config import McpSettings
+from taxlens.config import McpSettings, McpTransportSettings
 
 # An answer or a review is several LLM calls, each of which may be retried or fall back.
 TIMEOUT = httpx.Timeout(180.0, connect=10.0)
@@ -211,17 +219,64 @@ def build_server(
     return mcp
 
 
+class RequireBearerToken:
+    """Refuses any request without the right token before the MCP app sees it, whatever the path.
+
+    One shared secret for one service user, so not the SDK's ``token_verifier``: that one is for
+    OAuth and needs an authorization server to point clients to.
+    """
+
+    def __init__(self, app: ASGIApp, token: str) -> None:
+        self.app = app
+        self._expected = token.encode()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "lifespan" or self._authorized(scope):
+            await self.app(scope, receive, send)
+            return
+        response = JSONResponse(
+            {"error": "invalid_token"}, status_code=401, headers={"WWW-Authenticate": "Bearer"}
+        )
+        await response(scope, receive, send)
+
+    def _authorized(self, scope: Scope) -> bool:
+        if scope["type"] != "http":
+            return False
+        scheme, _, token = Headers(scope=scope).get("authorization", "").partition(" ")
+        # compared as bytes, in constant time (a non-ASCII str would raise)
+        return scheme.lower() == "bearer" and secrets.compare_digest(
+            token.strip().encode(), self._expected
+        )
+
+
+def build_http_app(server: MCPServer, config: McpTransportSettings) -> ASGIApp:
+    """The server at ``/mcp``, behind the token. Stateless: each tool is one call, so there is no
+    session to keep. On a loopback host the SDK also checks the Host header."""
+    if config.auth_token is None:  # the settings already require it: never serve an open endpoint
+        raise ValueError("MCP_AUTH_TOKEN is required")
+    app = server.streamable_http_app(stateless_http=True, host=config.host)
+    return RequireBearerToken(app, config.auth_token.get_secret_value().strip())
+
+
 def main() -> int:
     try:
+        transport = McpTransportSettings()
         settings = McpSettings()  # type: ignore[call-arg]  # read from the environment
     except ValidationError as exc:
         # Names and reasons only: pydantic's own message would print the rejected values.
+        prefix = "MCP" if exc.title == McpTransportSettings.__name__ else "TAXLENS"
         for error in exc.errors():
-            name = f"TAXLENS_{'_'.join(map(str, error['loc']))}".upper()
+            name = "_".join([prefix, *map(str, error["loc"])]).upper()
             print(f"error: {name}: {error['msg']}", file=sys.stderr)
         print("See docs/09-extensions.md, section 9.3", file=sys.stderr)
         return 1
-    build_server(settings).run("stdio")
+    server = build_server(settings)
+    if transport.transport == "stdio":
+        server.run("stdio")
+    else:
+        import uvicorn
+
+        uvicorn.run(build_http_app(server, transport), host=transport.host, port=transport.port)
     return 0
 
 
