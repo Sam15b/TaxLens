@@ -25,7 +25,7 @@ is available there and fall back to `southindia` if one isn't.
 
 ## 8.2 Provisioning script (`infra/deploy.sh`)
 
-Run it in Git Bash or WSL. Once it works, port it to Bicep (`infra/main.bicep`).
+Run it in Git Bash or WSL. There is no Bicep version.
 
 The listing below is the outline. The script in the repo runs it as named steps
 (`providers storage eventgrid cosmos keyvault identity environment api indexer summary`, plus

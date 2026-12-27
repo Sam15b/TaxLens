@@ -42,7 +42,7 @@ masked **before** any text reaches an LLM.
 | App data (users, workspaces, documents, audit) | **SQLite** locally and in CI, **Azure Cosmos DB for NoSQL** in the cloud, behind one `Repository` interface |
 | Evaluation | Golden set of about 100 questions, LangSmith experiments, CI gate |
 | Tracing | Arize Phoenix (OpenTelemetry / OpenInference) |
-| PII | Microsoft Presidio, plus your Redact rules ported in as custom recognizers |
+| PII | Microsoft Presidio, plus custom recognizers for Indian identifiers and names |
 | Tests / CI | pytest, ruff, mypy, GitHub Actions: lint → test → eval → build → deploy |
 | Extensions | Qdrant and Oracle Database Free vector backends, MCP server |
 
