@@ -3,7 +3,7 @@ each candidate chunk, which is slower but sharper than comparing vectors compute
 
 - ``none`` (default): the store's own order.
 - ``local``: a FastEmbed cross-encoder on the CPU (``RERANK_LOCAL_MODEL``). Free, nothing leaves
-  the machine, but a second or more per question on one core.
+  the machine, but it takes about 3 s per question on one core.
 - ``pinecone``: Pinecone Inference (``RERANK_PINECONE_MODEL``), a network call. The Starter plan
   allows 500 requests a month, and the question (already masked) and the chunks go to Pinecone.
 
