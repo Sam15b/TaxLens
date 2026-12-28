@@ -301,6 +301,8 @@ The listing below is the target. The workflow in the repo runs `lint-test`, `git
   reaches `deploy`. `docker-image` tests the image and fills the GHA layer cache that `build`
   reuses. On `main` `build` skips the push when `sha-<sha>` is already in GHCR (a re-run deploys
   the same bits), and fails if the package can't be pulled anonymously.
+- `deploy` runs only with the repository variable `DEPLOY_ENABLED=true`; without it `deploy` and
+  `smoke` are skipped, so the project needs no Azure account (`docker compose` runs it locally).
 - `deploy` names come from repository variables (`AZURE_RESOURCE_GROUP`, `API_APP`, `INDEXER_JOB`)
   with the defaults above. After the two updates it waits until the latest revision is the latest
   *ready* one and active, and checks that it and the job run exactly the SHA image. Deploys queue
