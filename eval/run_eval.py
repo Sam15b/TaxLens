@@ -66,6 +66,7 @@ MAX_RETRIES = 4
 BACKOFF_SECONDS = 2.0
 GEMINI_RPM = 14  # under the free plans' limits (December 2026: about 15, and 10 for gpt-oss)
 GROQ_RPM = 8
+_DAILY = re.compile(r"per.?day|\bRPD\b|\bTPD\b", re.I)  # waiting a minute doesn't help
 _RATE_LIMITED = re.compile(r"429|rate.?limit|resource.?exhausted|quota|too many requests", re.I)
 
 Target = Callable[[GoldenItem], dict[str, Any]]
@@ -95,14 +96,14 @@ def with_retry(
     sleep: Callable[[float], None] = time.sleep,
     retries: int = MAX_RETRIES,
 ) -> Any:
-    """Call ``fn``; on a rate-limit error wait 2, 4, 8, ... seconds and try again."""
+    """Call ``fn``; on a per-minute rate limit wait 2, 4, 8, ... seconds and try again."""
     for attempt in range(retries + 1):
         try:
             return fn()
         except Exception as exc:
             # ProviderCallError hides the provider's own message, which stays on __cause__.
             seen = " ".join(f"{type(e).__name__} {e}" for e in (exc, exc.__cause__) if e)
-            if attempt == retries or not _RATE_LIMITED.search(seen):
+            if attempt == retries or not _RATE_LIMITED.search(seen) or _DAILY.search(seen):
                 raise
             sleep(BACKOFF_SECONDS * 2**attempt)
     raise AssertionError("unreachable")  # pragma: no cover

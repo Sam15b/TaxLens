@@ -50,7 +50,7 @@ How to build it well:
 | `retrieval_mrr` | Mean of 1/rank of the first expected source | no | report only |
 | `citation_precision` | Share of cited chunks that match an expected source (act+section / circular / notification) | no | ✅ |
 | `citation_validity` | Share of answers whose `[S#]` refs all exist (should be 1.0, since the graph enforces it) | no | ✅ |
-| `must_include_rate` | Share of answers containing every `must_include` string (after normalising ₹ and commas) | no | ✅ |
+| `must_include_rate` | Share of answers containing every `must_include` string (after normalising ₹, commas, spelled-out figures and dates; numbers must match whole) | no | ✅ |
 | `answer_correctness` | LLM judge scores 0/0.5/1 against `expected_answer` | yes | ✅ |
 | `faithfulness` | LLM judge: is every claim supported by the cited chunks? | yes | report only |
 | `refusal_accuracy` | Unanswerable → NOT_FOUND / refuse; answerable → not refused | no | ✅ |

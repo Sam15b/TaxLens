@@ -38,7 +38,7 @@ as the CI gate. What it holds equal:
   Gemini call would be answered by Groq and counted as Gemini's.
 - **One judge for all.** `groq:qwen/qwen3.8-27b` scores answer correctness for every
   candidate. It is not a Gemini, gpt-oss or Llama model: judges tend to prefer answers from their
-  own family, and the app's usual judge, Groq's gpt-oss 120B, is one of the candidates. The
+  own family. It is also the CI gate's judge (`JUDGE_MODEL`). The
   runner refuses a candidate as its own judge. Check that the model is still on Groq's list before
   a run, or pass another with `--judge`.
 - **The same settings.** Temperature 0 for every provider, `k = 8`, the same prompts

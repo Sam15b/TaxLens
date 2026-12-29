@@ -24,8 +24,10 @@ class Settings(BaseSettings):
     llm_model: str = "gemini-3.5-flash-lite"
     llm_fallback_provider: Provider | None = "groq"
     llm_fallback_model: str = "openai/gpt-oss-120b"
-    judge_provider: Provider = "groq"  # eval judge must differ from the answer model
-    judge_model: str = "openai/gpt-oss-120b"
+    # The eval judge must differ from both answer models. On Groq each model also has its own daily
+    # limit, so fallback answers don't use up the judge's.
+    judge_provider: Provider = "groq"
+    judge_model: str = "qwen/qwen3.8-27b"
     ollama_base_url: str = "http://localhost:11434"
     google_api_key: SecretStr | None = None  # Gemini API
     groq_api_key: SecretStr | None = None

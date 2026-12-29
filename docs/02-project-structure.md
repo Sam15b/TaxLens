@@ -224,7 +224,7 @@ class Settings(BaseSettings):
     llm_fallback_provider: Literal["gemini", "groq", "ollama"] | None = "groq"
     llm_fallback_model: str = "openai/gpt-oss-120b"
     judge_provider: Literal["gemini", "groq", "ollama"] = "groq"   # eval judge ≠ answer model
-    judge_model: str = "openai/gpt-oss-120b"
+    judge_model: str = "qwen/qwen3.8-27b"
     ollama_base_url: str = "http://localhost:11434"
 
     # Embeddings / retrieval

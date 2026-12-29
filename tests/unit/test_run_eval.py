@@ -266,3 +266,14 @@ def test_a_failing_judge_is_an_error_not_a_crash() -> None:
     assert "judge down" in result["error"]  # counts towards the gate's max_error_rate
     assert result["scores"]["answer_correctness"] is None
     assert result["scores"]["refusal_accuracy"] is not None  # the others still score
+
+
+def test_with_retry_gives_up_at_once_on_a_daily_limit() -> None:
+    waits: list[float] = []
+
+    def spent() -> None:
+        raise RuntimeError("429 Rate limit reached on requests per day (RPD): Limit 100, Used 100")
+
+    with pytest.raises(RuntimeError):
+        run_eval.with_retry(spent, sleep=waits.append)
+    assert waits == []

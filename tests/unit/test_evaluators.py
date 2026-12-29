@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 
 from eval import evaluators as ev
+from eval.schema import includes
 from taxlens.agent.prompts import NOT_FOUND, REFUSAL
 
 ACT_REF: dict[str, Any] = {
@@ -172,3 +173,25 @@ def test_keys_map_every_evaluator() -> None:
     for fn in [*ev.DETERMINISTIC, ev.answer_correctness]:
         ref = UNANSWERABLE if fn is ev.answer_correctness else ACT_REF
         assert ev.KEYS[fn.__name__] == fn(out(), ref)["key"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "fact", "expected"),
+    [
+        ("exceeds twenty lakh rupees", "20 lakh", True),
+        ("exceeded one hundred crore rupees", "100 crore", True),
+        ("above twenty-five lakh", "25 lakh", True),
+        ("not exceeding eighteen per cent. as may be notified", "18%", True),
+        ("a rate of 14 per cent", "14%", True),
+        ("the 1st day of April, 2021", "April 2021", True),
+        ("from October 1, 2020", "October 2020", True),
+        ("within 2 years of the relevant date", "two years", True),
+        ("exceeds twenty-five crore rupees", "5 crore", False),  # a number matches whole
+        ("a rate of 16%", "6%", False),
+        ("a rate of 0.1%", "1%", False),
+        ("section 1234", "123", False),
+        ("exceeds ten lakh rupees", "20 lakh", False),
+    ],
+)
+def test_includes_reads_figures_as_a_person_would(answer: str, fact: str, expected: bool) -> None:
+    assert includes(answer, fact) is expected
