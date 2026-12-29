@@ -47,11 +47,45 @@ class ExpectedSource(BaseModel):
         return {k: v for k, v in self.model_dump().items() if v}
 
 
+_UNITS = (
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+    "sixteen seventeen eighteen nineteen"
+).split()
+_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+_WORDS = {w: i for i, w in enumerate(_UNITS)} | {w: 20 + 10 * i for i, w in enumerate(_TENS)}
+_WORD = "|".join(sorted(_WORDS, key=len, reverse=True))
+# "twenty lakh", "one hundred crore", "eighteen %": number words only count before a unit
+_SPELLED = re.compile(
+    rf"\b(?:({_WORD}) (hundred) ?(?:and )?)?(?:({_WORD})(?:[ -]({_WORD}))?)? ?"
+    r"(?=(?:lakh|crore|thousand|year|month|day)s?\b|%)"
+)
+_MONTH = "(january|february|march|april|may|june|july|august|september|october|november|december)"
+
+
+def _figures(m: re.Match[str]) -> str:
+    if not m[1] and not m[3]:
+        return m[0]
+    hundreds = 100 * _WORDS[m[1]] if m[1] else 0
+    return f"{hundreds + _WORDS.get(m[3] or '', 0) + _WORDS.get(m[4] or '', 0)} "
+
+
 def normalise(text: str) -> str:
-    """For ``must_include`` checks: case, ₹/Rs., commas and spacing don't matter."""
+    """For ``must_include`` checks: case, ₹/Rs., commas and spacing don't matter, nor does the way
+    an Act spells a figure or a date ("twenty lakh", "18 per cent.", "1st day of April, 2021")."""
     text = re.sub(r"\brs\b\.?", " ", text.lower().replace("₹", " "))  # not the "rs" in "years"
     text = re.sub(r"(?<=\d),(?=\d)", "", text)
-    return re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"\s+", " ", text)
+    text = re.sub(r" ?(?:\bper ?cent\b\.?|%)", "%", text)
+    text = _SPELLED.sub(_figures, text).replace(" %", "%")
+    text = re.sub(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?(?: day)?(?: of)? {_MONTH}\b,?", r"\1 \2", text)
+    text = re.sub(rf"\b{_MONTH} (\d{{1,2}})(?:st|nd|rd|th)?,? (?=\d{{4}}\b)", r"\2 \1 ", text)
+    return text.strip()
+
+
+def includes(text: str, fact: str) -> bool:
+    """Whether ``text`` states ``fact``. Numbers match whole: "25 crore" isn't "5 crore"."""
+    pattern = rf"(?<![\d.]){re.escape(normalise(fact))}(?!\d)"
+    return re.search(pattern, normalise(text)) is not None
 
 
 class GoldenItem(BaseModel):
@@ -83,8 +117,8 @@ class GoldenItem(BaseModel):
             raise ValueError("answerable rows need expected_sources")
         if self.category == "out_of_scope":
             raise ValueError("out_of_scope rows must be unanswerable")
-        answer = normalise(self.expected_answer)
-        missing = [m for m in self.must_include if normalise(m) not in answer]
+        answer = self.expected_answer
+        missing = [m for m in self.must_include if not includes(answer, m)]
         if missing:
             raise ValueError(f"must_include not in expected_answer: {missing}")
         return self

@@ -10,6 +10,7 @@ import logging
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
+from langchain_core.rate_limiters import InMemoryRateLimiter
 from langchain_core.runnables import Runnable, RunnableConfig
 from pydantic import SecretStr
 
@@ -48,6 +49,21 @@ class _Translated(Runnable[Any, Any]):
             raise ProviderCallError(CALL_FAILED) from exc
 
 
+_limiters: dict[Provider, InMemoryRateLimiter] = {}
+
+
+def limit_rate(per_minute: dict[Provider, int]) -> None:
+    """Space out this process's calls to each provider (0 = unlimited). For batch jobs such as the
+    eval: a call waits for its turn instead of failing with a 429. The API doesn't use it, since a
+    user is better served by the fallback than by a queue."""
+    _limiters.clear()
+    for provider, rpm in per_minute.items():
+        if rpm > 0:
+            _limiters[provider] = InMemoryRateLimiter(
+                requests_per_second=rpm / 60, max_bucket_size=1
+            )
+
+
 def _key(provider: Provider) -> str | None:
     secret = {"gemini": settings.google_api_key, "groq": settings.groq_api_key}.get(provider)
     return secret.get_secret_value() if secret is not None else None
@@ -55,6 +71,8 @@ def _key(provider: Provider) -> str | None:
 
 def _build(provider: Provider, model: str) -> BaseChatModel:
     common: dict[str, Any] = {"temperature": 0, "max_retries": settings.llm_max_retries}
+    if provider in _limiters:
+        common["rate_limiter"] = _limiters[provider]
     if provider == "gemini":
         if not (key := _key("gemini")):
             raise ProviderUnavailableError("GOOGLE_API_KEY is not set")
@@ -110,6 +128,8 @@ def get_chat_model() -> Runnable[Any, Any]:
 def get_structured_model(schema: type) -> Runnable[Any, Any]:
     """Like ``get_chat_model`` but returning ``schema`` instances. Structured output is applied to
     each provider before the fallback is chained (a fallback wrapper can't do it afterwards)."""
+    # Keep the default (tool calling). With gpt-oss, method="json_schema" sometimes returned an
+    # empty ReviewDraft, and strict=True dropped CalcExtraction.deductions, both without an error.
     first, *rest = (m.with_structured_output(schema) for m in _candidates(*_configured()))
     return _Translated(first.with_fallbacks(rest) if rest else first)
 

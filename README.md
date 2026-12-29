@@ -204,7 +204,7 @@ of 512 tokens, `k` 8, Gemini → Groq) only change on a result.
 |----|----------|--------|
 | [E1](docs/experiments/E1-alpha.md) | How much dense against sparse? Is the section boost worth it? | `python -m eval.experiments E1 E1b` |
 | [E2–E4](docs/experiments/E2-E4.md) | Chunk size, contextual header, chunks sent to the LLM | `python -m eval.experiments E2 E3 E4` |
-| [E6](docs/experiments/E6-llms.md) | Gemini, Groq's Llama or a local Llama? | `python -m eval.compare_llms` |
+| [E6](docs/experiments/E6-llms.md) | Gemini, Groq's gpt-oss or a local Llama? | `python -m eval.compare_llms` |
 
 ## Deployment
 

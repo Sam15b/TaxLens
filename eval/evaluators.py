@@ -18,7 +18,7 @@ from typing import Any
 from pydantic import BaseModel, ValidationError, field_validator
 
 from eval.prompts import JUDGE_PROMPT
-from eval.schema import normalise
+from eval.schema import includes
 from taxlens.agent.citations import CITE_RE, is_not_found
 from taxlens.agent.nodes.qa import message_text
 
@@ -79,12 +79,12 @@ def citation_validity(outputs: dict[str, Any], reference_outputs: dict[str, Any]
 
 
 def must_include(outputs: dict[str, Any], reference_outputs: dict[str, Any]) -> Result:
-    """1 if the answer contains every must_include fact (₹/Rs, commas, case and spacing ignored)."""
+    """1 if the answer contains every must_include fact (see schema.normalise)."""
     facts = reference_outputs.get("must_include") or []
     if not facts:
         return {"key": "must_include_rate", "score": None}
-    answer = normalise(outputs.get("answer") or "")
-    return {"key": "must_include_rate", "score": int(all(normalise(f) in answer for f in facts))}
+    answer = outputs.get("answer") or ""
+    return {"key": "must_include_rate", "score": int(all(includes(answer, f) for f in facts))}
 
 
 def refusal_correct(outputs: dict[str, Any], reference_outputs: dict[str, Any]) -> Result:

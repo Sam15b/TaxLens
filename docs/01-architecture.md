@@ -111,7 +111,7 @@ CPU-only, no PyTorch). Reasons:
 > Ollama. Check the current Gemini API terms before relying on this note.
 
 > **Model names change often.** Keep them in `.env`, never in code. Typical values:
-> `gemini-2.5-flash` (Gemini), `llama-3.3-70b-versatile` (Groq), `llama3.1:8b` (Ollama).
+> `gemini-3.5-flash-lite` (Gemini), `openai/gpt-oss-120b` (Groq), `llama3.1:8b` (Ollama).
 > Check each provider's current model list when you start.
 
 ### B. Azure AI Search (hybrid) → Pinecone serverless hybrid index

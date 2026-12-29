@@ -158,8 +158,8 @@ came from.
   "found": true,
   "disclaimer": "Informational only. Not legal or tax advice.",
   "trace_id": "a3c1...",
-  "prompt_version": "qa-v1",
-  "model": "gemini-2.5-flash"
+  "prompt_version": "qa-v2",
+  "model": "gemini-3.5-flash-lite"
 }
 ```
 
@@ -209,7 +209,7 @@ a review of half a document would be misleading). The provisions come from the
   "disclaimer": "Informational only. Not legal or tax advice.",
   "trace_id": "...",
   "prompt_version": "review-v1",
-  "model": "gemini-2.5-flash"
+  "model": "gemini-3.5-flash-lite"
 }
 ```
 
@@ -314,8 +314,8 @@ without the `admin` scope gets 403, and reading is itself audited as `read_audit
       "resource_id": null,
       "request_hash": "5d41...",
       "route": "qa",
-      "model": "gemini-2.5-flash",
-      "prompt_version": "qa-v1",
+      "model": "gemini-3.5-flash-lite",
+      "prompt_version": "qa-v2",
       "prompt_tokens": 1840,
       "completion_tokens": 212,
       "latency_ms": 2310,

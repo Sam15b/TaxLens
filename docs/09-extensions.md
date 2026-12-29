@@ -266,7 +266,7 @@ LangChain integration) is a good candidate for an upstream issue or PR.
 
 ## 9.2 Alternative LLMs
 
-Gemini, Groq-Llama and Ollama-Llama are already wired up from week 1. For the extension, run
+Gemini, Groq gpt-oss and Ollama-Llama are already wired up from week 1. For the extension, run
 **E6** from [Evaluation § 6.4](06-evaluation.md) and publish the quality/latency/cost table.
 The runner is `eval/compare_llms.py` (day 27): the same retrieved chunks for every model, no
 fallback, one judge from a third family. Method, decision rules and results (pending the keys):

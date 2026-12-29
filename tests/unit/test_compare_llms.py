@@ -54,7 +54,7 @@ def test_parse_model_keeps_colons_in_the_model_name() -> None:
 def test_the_judge_is_none_of_the_candidates_families() -> None:
     judge = cl.parse_model(cl.JUDGE)[1]
     assert all(cl.parse_model(c)[1] != judge for c in cl.CANDIDATES)
-    assert not any(family in judge for family in ("gemini", "llama"))
+    assert not any(family in judge for family in ("gemini", "gpt-oss", "llama"))
 
 
 def test_a_missing_key_or_model_is_explained(monkeypatch: pytest.MonkeyPatch) -> None:

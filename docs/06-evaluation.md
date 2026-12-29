@@ -50,7 +50,7 @@ How to build it well:
 | `retrieval_mrr` | Mean of 1/rank of the first expected source | no | report only |
 | `citation_precision` | Share of cited chunks that match an expected source (act+section / circular / notification) | no | ✅ |
 | `citation_validity` | Share of answers whose `[S#]` refs all exist (should be 1.0, since the graph enforces it) | no | ✅ |
-| `must_include_rate` | Share of answers containing every `must_include` string (after normalising ₹ and commas) | no | ✅ |
+| `must_include_rate` | Share of answers containing every `must_include` string (after normalising ₹, commas, spelled-out figures and dates; numbers must match whole) | no | ✅ |
 | `answer_correctness` | LLM judge scores 0/0.5/1 against `expected_answer` | yes | ✅ |
 | `faithfulness` | LLM judge: is every claim supported by the cited chunks? | yes | report only |
 | `refusal_accuracy` | Unanswerable → NOT_FOUND / refuse; answerable → not refused | no | ✅ |
@@ -172,7 +172,7 @@ E8 is run (day 29): `uv run python -m eval.experiments E8`, write-up [E8](experi
 | E3 | with vs without contextual chunk header | The header helps keyword search on section numbers |
 | E4 | k = 4 / 8 / 12 | Recall vs prompt cost |
 | E5 | BGE query prefix on/off; local SPLADE vs Pinecone `pinecone-sparse-english-v0` | Small but measurable |
-| E6 | Gemini vs Groq-Llama vs Ollama-Llama-8B | Quality / latency / cost trade-off |
+| E6 | Gemini vs Groq gpt-oss vs Ollama-Llama-8B | Quality / latency / cost trade-off |
 | E7 | citation retry on/off | Validity goes to ~1.0 at some latency cost |
 | E8 | A cross-encoder on top 20 → top 8: none / MiniLM / bge-reranker-v2-m3 / Pinecone hosted | Better order, more latency + rerank quota. **Measured:** hit@5 0.909 → 0.970 (MiniLM) at +2.8 s on one CPU, so off by default |
 
@@ -237,7 +237,8 @@ Flakiness controls:
   until `describe_index_stats()` shows all vectors, and deletes the namespace at the end
   (`if: always()`), so parallel PRs never see each other's data
 - deterministic metrics carry most of the gate; the judge gets a 0.05 regression tolerance
-- `max_concurrency=2` so free-tier rate limits don't turn into errors that count as failures
+- `max_concurrency=2`, and calls spaced to 14 a minute for Gemini and 8 for Groq (`--gemini-rpm`,
+  `--groq-rpm`), so free-tier rate limits don't turn into errors that count as failures
 - when `main` gets better, a manual workflow updates `baseline.json` (so the baseline can't drift silently)
 
 The full 100-question set plus a LangSmith experiment runs **nightly** (`nightly-eval.yml`). The CI

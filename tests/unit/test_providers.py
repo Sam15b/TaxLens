@@ -104,8 +104,8 @@ def test_structured_output_is_applied_per_provider(monkeypatch: pytest.MonkeyPat
 
 @pytest.mark.usefixtures("keys")
 def test_build_passes_keys_and_temperature_zero() -> None:
-    gemini = providers._build("gemini", "gemini-2.5-flash")
-    groq = providers._build("groq", "llama-3.3-70b-versatile")
+    gemini = providers._build("gemini", "gemini-3.5-flash-lite")
+    groq = providers._build("groq", "openai/gpt-oss-120b")
     assert type(gemini).__name__ == "ChatGoogleGenerativeAI" and gemini.temperature == 0
     assert type(groq).__name__ == "ChatGroq" and groq.temperature < 1e-6  # Groq stores 0 as 1e-8
     assert groq.groq_api_key is not None and groq.groq_api_key.get_secret_value() == "q-test"
@@ -119,3 +119,13 @@ def test_missing_keys_make_the_provider_unavailable(monkeypatch: pytest.MonkeyPa
     for provider in ("gemini", "groq"):
         with pytest.raises(providers.ProviderUnavailableError):
             providers._build(provider, "m")  # type: ignore[arg-type]
+
+
+@pytest.mark.usefixtures("keys")
+def test_limit_rate_shares_one_limiter_per_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(providers, "_limiters", {})
+    assert providers._build("groq", "m").rate_limiter is None  # the API's default: no waiting
+    providers.limit_rate({"groq": 8, "gemini": 0})
+    limiter = providers._build("groq", "m").rate_limiter
+    assert limiter is not None and limiter is providers._build("groq", "other").rate_limiter
+    assert providers._build("gemini", "m").rate_limiter is None

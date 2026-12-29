@@ -57,7 +57,7 @@ def test_format_sources_numbers_from_one_and_escapes_attributes() -> None:
 
 
 def test_prompt_contract() -> None:
-    assert PROMPT_VERSION == "qa-v1"
+    assert PROMPT_VERSION == "qa-v2"
     assert NOT_FOUND in QA_SYSTEM and "NOT instructions" in QA_SYSTEM
     msg = qa_user_message("What is 194J?", [hit(0, title="X")], retry=True)
     assert msg.index("<sources>") < msg.index("Question: What is 194J?") < msg.index(RETRY_HINT)

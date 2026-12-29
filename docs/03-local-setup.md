@@ -105,11 +105,11 @@ LOG_LEVEL=INFO
 
 # ── LLM ─────────────────────────────────────────────
 LLM_PROVIDER=gemini                 # gemini | groq | ollama
-LLM_MODEL=gemini-2.5-flash
+LLM_MODEL=gemini-3.5-flash-lite
 LLM_FALLBACK_PROVIDER=groq
-LLM_FALLBACK_MODEL=llama-3.3-70b-versatile
+LLM_FALLBACK_MODEL=openai/gpt-oss-120b
 JUDGE_PROVIDER=groq
-JUDGE_MODEL=llama-3.3-70b-versatile
+JUDGE_MODEL=qwen/qwen3.8-27b
 GOOGLE_API_KEY=
 GROQ_API_KEY=
 OLLAMA_BASE_URL=http://localhost:11434

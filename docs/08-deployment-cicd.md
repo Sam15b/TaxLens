@@ -189,7 +189,7 @@ ENVVARS=(
   AZURE_STORAGE_QUEUE_URL=https://$ST.queue.core.windows.net
   AZURE_CLIENT_ID=$ID_CLIENT
   LLM_PROVIDER=gemini
-  LLM_MODEL=gemini-2.5-flash
+  LLM_MODEL=gemini-3.5-flash-lite
   EMBEDDING_THREADS=1               # = --cpu: ONNX would otherwise start one thread per host core
 )
 
