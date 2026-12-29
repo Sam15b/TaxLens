@@ -866,8 +866,10 @@ passes; merge to `main` deploys a new revision; uploading to `public/` triggers 
 - [ ] Connect it to your Hermes agent (config and task are [written](examples/hermes-taxlens.md);
       the run needs Hermes and the keys, #29)
 - [x] Optional reranking and experiment E8 (off by default)
-- [ ] README: pitch, architecture diagram, eval results, screenshots (Swagger, Phoenix, CI gate),
-      "how to run in 5 minutes", limitations
+- [x] README: pitch, architecture diagram, eval results, "how to run", [limitations](limitations.md)
+- [ ] Screenshots (Swagger, Phoenix, CI gate): need a live run, #29
+- [x] Changelog, version 1.0.0, Sprint 5 and [project](retros/project.md) retros
+- [ ] Tag `v1.0.0` and publish the GitHub release (after the day 30 PR is merged)
 - [ ] Record a 2-minute demo video
 
 Details: [Extensions](09-extensions.md).
@@ -922,6 +924,12 @@ Details: [Extensions](09-extensions.md).
 > with bge-reranker-v2-m3, at 2.8 and 20.8 s per question on one CPU, so it stays off
 > ([write-up](experiments/E8-rerank.md)). Still to do (#29): the Hermes transcript, the tool
 > description fixes it leads to (plan commit 3), and E8 with Pinecone's hosted reranker.
+>
+> **Progress (2026-12-27):** day 30 is done, and with it the 30-day plan's code. The README is rewritten
+> as a landing page, [architecture](01-architecture.md) matches what was built (ADR-10 to ADR-17), and
+> there is a [limitations](limitations.md) page, a [changelog](../CHANGELOG.md) and version 1.0.0
+> ([Sprint 5 retro](retros/sprint-5.md), [project retro](retros/project.md)). Still to do: the tag and
+> the release after the merge, the demo video and GIF, and every live run on #29.
 
 **Definition of done:** a fresh clone → `docker compose up` → seeded → cited answer in under 10
 minutes, following only the README.

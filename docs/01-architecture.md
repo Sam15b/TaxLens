@@ -46,11 +46,11 @@ There is no PostgreSQL. Vectors live in **Pinecone**. Relational app data goes t
 | Agent (`taxlens/agent`) | in-process with the API | LangGraph state machine: guard → route → (Q&A, review, calc) → citation check → output guard |
 | Ingestion (`taxlens/ingestion`) | in the worker | Load PDF → clean → extract metadata → section-aware chunking → embed → upsert |
 | Worker (`taxlens/worker`) | Container Apps Job (cloud), compose service (local) | Pull messages from `ingest-jobs` and run the ingestion pipeline. Failed messages go to `ingest-poison` |
-| Retrieval (`taxlens/retrieval`) | library | `VectorStore` protocol, Pinecone implementation (dense + SPLADE sparse), section boost with RRF, metadata filters |
+| Retrieval (`taxlens/retrieval`) | library | `VectorStore` protocol with Pinecone (default), Qdrant and Oracle implementations, section boost with RRF, metadata filters, optional reranking |
 | LLM (`taxlens/llm`) | library | Provider factory, fallbacks, embeddings |
 | Storage (`taxlens/storage`) | library | `Repository` protocol (SQLite / Cosmos DB), Blob and Queue clients |
 | Security (`taxlens/security`) | library | PII masking/unmasking, injection detection, audit writer |
-| MCP server (`taxlens/mcp_server`) | separate process (stdio or HTTP) | Exposes TaxLens tools to MCP clients such as your Hermes agent |
+| MCP server (`taxlens/mcp_server`) | separate process (stdio or HTTP) | Exposes four TaxLens tools to MCP clients such as a Hermes agent. HTTP needs its own bearer token |
 | Phoenix | container | Trace UI for latency, tokens, cost and errors |
 
 ## 1.3 Replacing the three Azure services
@@ -107,9 +107,8 @@ CPU-only, no PyTorch). Reasons:
   row (`documents.dense_model`, `documents.sparse_model`).
 
 > **Compliance note.** On the Gemini API free tier, Google may use prompts to improve its products.
-> TaxLens masks PII before every LLM call either way, but for real client data you would use a paid
-> tier or Ollama. Put this in the README. Check the current Gemini API terms before relying on this
-> note.
+> TaxLens masks PII before every LLM call either way, but for real client data use a paid tier or
+> Ollama. Check the current Gemini API terms before relying on this note.
 
 > **Model names change often.** Keep them in `.env`, never in code. Typical values:
 > `gemini-2.5-flash` (Gemini), `llama-3.3-70b-versatile` (Groq), `llama3.1:8b` (Ollama).
@@ -138,8 +137,8 @@ score = alpha · (dense_q · dense_d) + (1 − alpha) · (sparse_q · sparse_d)
 ```
 
 `alpha = 1` is pure semantic search and `alpha = 0` is pure keyword search. Experiment E1 in
-[Evaluation](06-evaluation.md) sweeps alpha and picks the best value. That gives you a measured
-reason for your setting, which is good material for an interview.
+[Evaluation](06-evaluation.md) sweeps alpha; until it has run, 0.5 is a starting value and not a
+measured one.
 
 **Section boost.** If the question names a section or circular (`retrieval/query_parser.py`), a
 second query runs with a metadata filter (`{"section": {"$in": ["80C"]}}`). The two result lists
@@ -147,7 +146,7 @@ are merged with Reciprocal Rank Fusion (`retrieval/fusion.py`). So an exact sect
 gets close to the top, even when the embedding misses it.
 
 ```python
-# taxlens/retrieval/pinecone_store.py (key parts)
+# taxlens/retrieval/pinecone_store.py (simplified; the file has error handling and more methods)
 from itertools import batched                       # Python 3.12+
 from fastembed import SparseTextEmbedding
 from pinecone import Pinecone
@@ -325,6 +324,8 @@ flowchart TD
   C -->|injection score high| R[refuse + audit]
   C --> D[route<br/>LLM structured output:<br/>qa / calc / refuse]
   D -->|qa| E[retrieve<br/>hybrid search, workspace + public]
+  E -.->|optional: RERANK| X[rerank<br/>top 20 → top k] -.-> F
+  E -->|no hits| N
   E --> F[generate<br/>answer with S-n citations]
   F --> G{check_citations}
   G -->|valid| H[output_guard<br/>unmask PII, attach sources, disclaimer]
@@ -344,30 +345,48 @@ State is a `TypedDict` that every node reads and updates:
 
 ```python
 # taxlens/agent/state.py
-from typing import Literal, TypedDict
-from taxlens.retrieval.base import SearchHit
+Route = Literal["qa", "calc", "review", "refuse"]
+
 
 class Citation(TypedDict):
-    ref: str            # "S1"
+    ref: str  # "S1"
     chunk_id: str
-    title: str          # "Income-tax Act, 2025 — s. 123"
+    title: str  # "Income-tax Act, 2025 — s. 123"
+    doc_type: str
+    section: str | None
     page: int | None
+    issued_on: str | None  # ISO date
     source_url: str | None
+    workspace_id: str  # where the source came from: "public" or the client's workspace
+
 
 class TaxLensState(TypedDict, total=False):
     request_id: str
     user_id: str
-    workspace_ids: list[str]        # client workspace + "public"
+    workspace_ids: list[str]  # client workspace + "public"
     mode: Literal["ask", "review"]  # set by the endpoint
-    masked_question: str            # the original and the PII map are NOT in the state (it is traced)
-    document_text: str              # for review mode (already masked)
-    route: Literal["qa", "calc", "review", "refuse"]
+    masked_question: str  # set by input_guard; the only form of the question nodes can see
+    document_id: str  # review mode: the document under review ...
+    document_workspace_id: str  # ... and the workspace it is in (membership already checked)
+    expected_chunks: int  # review mode: how many chunks the document was indexed with
+    document_type: str  # review mode: set by the review node
+    summary: str  # review mode (masked)
+    filters: SearchFilters | None
+    top_k: int
+    route: Route
+    route_reason: str
     hits: list[SearchHit]
     answer: str
+    cited: list[int] | None  # validated source numbers; None while the answer fails the check
     citations: list[Citation]
-    findings: list[dict]            # review mode
+    calculation: dict[str, Any] | None  # calc route: the TaxResult
+    findings: list[dict[str, Any]]  # review mode
     attempts: int
     error: str | None
+    disclaimer: str
+    pii_entity_counts: dict[str, int]  # set by input_guard: types and counts only, for the audit
+    prompt_tokens: int  # summed over answer attempts, for the audit row
+    completion_tokens: int
 ```
 
 Nodes (`taxlens/agent/nodes/`):
@@ -376,7 +395,8 @@ Nodes (`taxlens/agent/nodes/`):
 |------|----------------|-------|
 | `input_guard` | original question (PII scope) → masked_question | Runs the injection detector (high score → `refuse`) and Presidio |
 | `route` | masked_question → route | Skipped when the guard refused or `mode == "review"`. Uses `with_structured_output(RouteDecision)` |
-| `retrieve` | masked_question → hits | Hybrid search over `workspace_ids`, k = 8 |
+| `retrieve` | masked_question → hits | Hybrid search over `workspace_ids`, k = 8; with `RERANK` set, the top 20 reordered by a cross-encoder |
+| `not_found` | → answer | Nothing retrieved, or citations invalid twice: the fixed "not found" answer |
 | `generate` | hits + question → answer | Prompt requires `[S1]`-style citations, or the exact "not found" string |
 | `check_citations` | answer, hits → citations | Every `[S#]` must exist in hits, and every paragraph needs at least one citation |
 | `calc` | masked_question → answer | LLM extracts `TaxInput`, then `compute_tax()` does the arithmetic |
@@ -538,16 +558,16 @@ erDiagram
 
 - **Two Income-tax Acts.** The Income-tax Act, 2025 replaces the 1961 Act from 1 April 2026, with
   new section numbers and "tax year" in place of "previous year / assessment year". Users will
-  still ask about old sections ("80C"), and older circulars cite the 1961 Act. Index both Acts,
-  store `act` on every chunk, and consider an old↔new section mapping table (CBDT has published
-  one) as a lookup tool. Check the current status and mapping on the Income Tax Department website.
-- **Scanned PDFs.** Some circulars and notifications are scanned images with no text layer. Detect
-  pages with almost no extractable text and either OCR them (Tesseract) or log and skip them.
+  still ask about old sections ("80C"), and older circulars cite the 1961 Act. Both Acts are indexed,
+  and `act` is stored on every chunk. There is no old↔new section mapping table yet (CBDT has
+  published one); see [limitations](limitations.md).
+- **Scanned PDFs.** Some circulars and notifications are scanned images with no text layer. Pages
+  with almost no extractable text are detected; a mostly scanned document gets the status
+  `needs_ocr` and is not indexed. There is no OCR.
 - **Bilingual documents.** Many gazette notifications are in Hindi and English. The embedding model
-  is English-only, so keep only the English portion, or use a multilingual model such as `bge-m3`
-  (1024-dim, heavier).
-- **Amendments and dates.** Circulars get superseded. Store `issued_on`, and include the date
-  in citations so the user can see how current a source is.
+  is English-only, so only the English portion is kept.
+- **Amendments and dates.** Circulars get superseded. `issued_on` is stored, and citations include the
+  date so the user can see how current a source is.
 
 ## 1.8 Key decisions (lightweight ADR log)
 
@@ -562,3 +582,11 @@ erDiagram
 | ADR-7 | MCP server calls the REST API rather than internal functions | Direct imports | Auth, audit and PII masking are enforced in one place |
 | ADR-8 | Pinecone single hybrid index (dense + local SPLADE) with namespaces per workspace | pgvector, separate sparse index, hosted sparse model | Managed and free to start; namespaces give physical tenant separation; alpha is tunable and measured |
 | ADR-9 | `Repository` interface: SQLite locally/CI, Cosmos DB in Azure | PostgreSQL, Azure SQL | No database server to run locally; Cosmos free tier; partition key = workspace gives tenant scoping. Trade-off: no row-level security or joins, so isolation lives in code and contract tests |
+| ADR-10 | Every `[S#]` answer that fails the check twice becomes "not found" | Return it with a warning | A warning is easy to miss; a missing answer isn't. |
+| ADR-11 | Client documents are masked before they are chunked | Mask when building the prompt | The index would hold raw personal data, on Pinecone's servers. Consequence: a review can't be unmasked |
+| ADR-12 | The PII mapping lives in a request-scoped context, not in the LangGraph state | Keep it in the state | LangGraph's root span exports the whole state to the tracer |
+| ADR-13 | Emails are unique through a `user_emails` claim item | Cosmos unique key policy | The policy only applies inside one partition, and the emulator doesn't support it |
+| ADR-14 | "Indexed" means searchable: the worker waits until every chunk is visible | Mark it after the upsert | Pinecone is eventually consistent, so a review right after indexing found nothing (#42) |
+| ADR-15 | The worker renews a message while it works on it | A long visibility timeout | A 1,000-page Act takes hours on one CPU; with a fixed timeout it ran twice and was then marked failed (#41) |
+| ADR-16 | MCP over HTTP has one shared bearer token | The SDK's OAuth support, or no authentication | One service user needs no authorization server, and an open endpoint would hand out that user's workspace |
+| ADR-17 | Reranking is optional, off by default, and falls back to the search order | Always on; fail the request | It costs more time than the search itself, and a quota error must not cost the user an answer |
