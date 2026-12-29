@@ -21,7 +21,7 @@ alembic>=1.20,<2
 azure-cosmos>=4.17,<5
 
 # ── Vector database: Pinecone (Starter plan) ─────────────────────────
-pinecone>=10.3,<11
+pinecone>=10.3,<12
 
 # ── Ingestion + embeddings (LlamaIndex, local FastEmbed models) ──────
 llama-index-core>=0.14.25,<0.15
