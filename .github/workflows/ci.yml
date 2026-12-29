@@ -1,6 +1,7 @@
 # Lint + tests, secret scanning, the Cosmos, Qdrant and Oracle contract tests, the eval gate and the image on every
-# PR. On main the image is pushed to GHCR, deployed to Azure Container Apps and smoke-tested once
-# the eval gate has passed. The pipeline is described in docs/08-deployment-cicd.md § 8.4.
+# PR. On main the image is pushed to GHCR once the eval gate has passed and, with the repository
+# variable DEPLOY_ENABLED=true, deployed to Azure Container Apps and smoke-tested. The pipeline is
+# described in docs/08-deployment-cicd.md § 8.4.
 name: ci
 
 on:
@@ -426,9 +427,10 @@ jobs:
   # Main only: the new image goes to the API app (a new revision) and the indexer job. Azure trusts
   # this repository's `production` environment through OIDC (docs/08 § 8.3): no Azure secret is
   # stored in GitHub, only the ids of the app registration, tenant and subscription.
+  # Off unless the repository variable DEPLOY_ENABLED=true: without Azure, `smoke` is skipped too.
   deploy:
     needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     environment: production
     concurrency:

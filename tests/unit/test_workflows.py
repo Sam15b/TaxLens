@@ -122,6 +122,12 @@ def test_the_image_is_only_built_after_the_eval_gate(ci: dict[str, Any]) -> None
     assert "!failure()" in build["if"]  # a failed gate skips build, so deploy never runs
 
 
+def test_deploy_is_opt_in(ci: dict[str, Any]) -> None:
+    jobs = ci["jobs"]  # no Azure account needed: smoke is skipped with deploy
+    assert "vars.DEPLOY_ENABLED == 'true'" in jobs["deploy"]["if"]
+    assert jobs["smoke"]["needs"] == "deploy" and "if" not in jobs["smoke"]
+
+
 def test_eval_publishes_its_summary_even_when_the_gate_fails(ci: dict[str, Any]) -> None:
     job = ci["jobs"]["eval"]
     summary = step_running(job, "GITHUB_STEP_SUMMARY")
