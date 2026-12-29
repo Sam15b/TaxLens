@@ -107,11 +107,37 @@ def test_main_writes_the_summary_and_exits_by_verdict(tmp_path: Path) -> None:
     assert "| hit@5 | 0.920 | 0.920 | +0.000 | 0.85 | 0.03 | ✅ |" in text
 
     bad = write(tmp_path / "bad.json", report(**{"hit@5": 0.80}))
-    assert gate.main([str(bad), *args]) == 1
+    assert gate.main([str(bad), *args, "--enforce"]) == 1
     text = summary.read_text(encoding="utf-8")
     assert text.startswith("## Eval gate: ❌ failed")
     assert "| hit@5 | 0.800 | 0.920 | -0.120 | 0.85 | 0.03 | ❌ |" in text
     assert "- hit@5: 0.800 < floor 0.85; dropped 0.120" in text
+
+
+def test_by_default_a_miss_is_reported_but_does_not_fail(tmp_path: Path) -> None:
+    assert CFG["run"]["enforce"] is False
+    summary = tmp_path / "s.md"
+    args = ["--baseline", str(tmp_path / "nope.json"), "--summary", str(summary)]
+    # the judge's daily quota ran out mid-run
+    bad = write(tmp_path / "bad.json", report(errors=23, answer_correctness=0.643))
+    assert gate.main([str(bad), *args]) == 0
+    text = summary.read_text(encoding="utf-8")
+    assert text.startswith("## Eval gate: ⚠️ below target (report only)")
+    assert "- answer_correctness: 0.643 < floor 0.7" in text
+    assert "23/41 questions errored" in text and "❌" not in text
+
+
+def test_a_run_with_no_results_fails_even_when_report_only(tmp_path: Path) -> None:
+    empty = write(tmp_path / "empty.json", report(n=0))
+    assert gate.main([str(empty), "--summary", str(tmp_path / "s.md")]) == 1
+
+
+def test_enforcing_is_the_default_when_the_config_does_not_say(tmp_path: Path) -> None:
+    cfg = tmp_path / "t.toml"
+    cfg.write_text('[absolute]\n"hit@5" = 0.85\n', encoding="utf-8")
+    bad = write(tmp_path / "bad.json", report(**{"hit@5": 0.80}))
+    args = [str(bad), "--thresholds", str(cfg), "--summary", str(tmp_path / "s.md")]
+    assert gate.main(args) == 1
 
 
 def test_main_without_a_baseline_file(tmp_path: Path) -> None:

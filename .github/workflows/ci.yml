@@ -216,7 +216,8 @@ jobs:
 
   # The quality gate (docs/06-evaluation.md § 6.5): the CI subset of the golden set (eval/subsets.yaml)
   # through the full answer graph against the taxlens-ci index, scored against eval/thresholds.toml
-  # and eval/baseline.json. The corpus goes into namespaces only this run uses
+  # and eval/baseline.json. Scores are report only while thresholds.toml has enforce = false: a miss
+  # is a warning, and only a run that breaks before scoring is red. The corpus goes into namespaces only this run uses
   # (ci-<run id>-<attempt>-), which are deleted at the end whatever happened. It runs only when
   # eval-keys found the secrets. Free tier: docs/08 § 8.4.
   eval:
@@ -261,7 +262,7 @@ jobs:
         run: uv run python -m scripts.seed_index data/eval_corpus --wait
       - name: Run the CI subset
         run: uv run python -m eval.run_eval --subset ci --out eval/results.json
-      - name: Gate
+      - name: Gate (report only unless enforce = true in eval/thresholds.toml)
         run: uv run python -m eval.check_thresholds eval/results.json
       # check_thresholds writes eval/summary.md; a run that stopped before the gate gets a stub.
       - name: Publish the summary

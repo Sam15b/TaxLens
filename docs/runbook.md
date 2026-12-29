@@ -142,7 +142,7 @@ Run once, after the first deployment (§ 1) works. Steps a and b are in docs/08 
 | f | Repository variable `DEPLOY_ENABLED=true`: without it `deploy` and `smoke` are skipped. Optional: `AZURE_RESOURCE_GROUP`, `API_APP`, `INDEXER_JOB` if you changed the names in `infra/config.env` (defaults: `rg-taxlens`, `ca-taxlens-api`, `caj-taxlens-indexer`) | — |
 | g | Repository secrets (Settings > Secrets and variables > Actions > *Repository*): `PINECONE_API_KEY`, `GOOGLE_API_KEY`, `GROQ_API_KEY` for the `eval` job and the baseline workflow, `LANGSMITH_API_KEY` for the nightly run. The deployed apps read theirs from Key Vault, not from these | `gh secret list` shows four; on the next PR the `eval` job runs instead of being skipped (until then `eval-keys` passes with a notice naming the missing keys) |
 | h | Settings > Actions > General > *Allow GitHub Actions to create and approve pull requests* (the baseline workflow opens a PR) | § 5.2 opens its PR |
-| i | After g and a first green `eval`: set the repository variable `EVAL_REQUIRED=true` (a missing key then fails CI instead of skipping the gate), and protect `main`: require a PR and the `lint-test`, `gitleaks` and `eval` checks. A skipped job counts as passed, so don't require `eval` without the variable | A direct push to `main` is refused; a PR with a red `eval` can't be merged |
+| i | After g and a first green `eval`: set the repository variable `EVAL_REQUIRED=true` (a missing key then fails CI instead of skipping the gate), and protect `main`: require a PR and the `lint-test`, `gitleaks` and `eval` checks. A skipped job counts as passed, so don't require `eval` without the variable | A direct push to `main` is refused; a PR with a red `eval` can't be merged (low scores turn it red only with `enforce = true`, § 5.3) |
 
 ### 3.2 The smoke-test account and `SMOKE_TOKEN`
 
@@ -253,6 +253,9 @@ numbers next to the old ones. Review the table, then merge it like any PR. Witho
 
 ### 5.3 When the gate fails
 
+The scores are report only while `eval/thresholds.toml` has `enforce = false`: the first two cases
+below show as warnings and `eval` stays green. With `enforce = true` they fail the job.
+
 - **A metric under its floor or down from the baseline**: the PR comment names it. The
   `eval-results` artifact has every question's answer, top hits and scores.
 - **`N/41 questions errored`**: usually a free-tier limit (429s after the retries). Re-run the
@@ -265,7 +268,8 @@ numbers next to the old ones. Review the table, then merge it like any PR. Witho
 ### 5.4 Proving the gate (once, when the keys exist)
 
 The evidence for the README is a real PR that the gate blocked. Do this after the secrets are set,
-`eval` has passed on a PR, and `eval/baseline.json` is merged (§ 5.2):
+`eval` has passed on a PR, `eval/baseline.json` is merged (§ 5.2) and `eval/thresholds.toml` has
+`enforce = true`:
 
 ```bash
 git switch main && git pull && git switch -c demo/eval-gate-k1
