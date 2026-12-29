@@ -13,6 +13,7 @@ from taxlens.agent.prompts import NOT_FOUND, QA_SYSTEM, qa_user_message, source_
 from taxlens.agent.state import Citation, TaxLensState
 from taxlens.config import settings
 from taxlens.retrieval.base import SearchHit, VectorStore
+from taxlens.retrieval.rerank import get_reranker, rerank
 from taxlens.storage.models import PUBLIC_WORKSPACE_ID
 
 
@@ -70,13 +71,17 @@ def citation_for(ref: int, hit: SearchHit) -> Citation:
 
 def retrieve(state: TaxLensState) -> dict[str, Any]:
     question = state["masked_question"]
+    k = state.get("top_k") or settings.retrieval_k
+    reranker = get_reranker()
     hits = get_store().hybrid_search(
         query_text=question,
         query_vector=get_query_vector(question),
         workspace_ids=state["workspace_ids"],
-        k=state.get("top_k") or settings.retrieval_k,
+        k=max(k, settings.rerank_candidates) if reranker else k,
         filters=state.get("filters"),
     )
+    if reranker:
+        hits = rerank(question, hits, k, reranker)
     return {"hits": hits}
 
 

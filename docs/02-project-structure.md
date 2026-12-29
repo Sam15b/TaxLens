@@ -69,6 +69,7 @@ TaxLens/
 │   │   ├── __init__.py
 │   │   ├── base.py             # VectorStore Protocol, ChunkRecord, SearchHit, SearchFilters
 │   │   ├── factory.py          # get_vector_store() based on settings.vector_backend
+│   │   ├── rerank.py           # optional cross-encoder reranking (RERANK)
 │   │   ├── fusion.py           # rrf_fuse() — shared by backends that fuse in Python
 │   │   ├── query_parser.py     # pulls "80C", "Circular 3/2025" out of the question
 │   │   ├── pinecone_store.py   # primary backend: dense + SPLADE hybrid, namespaces
@@ -118,7 +119,7 @@ TaxLens/
 │   │
 │   └── mcp_server/
 │       ├── __init__.py
-│       └── server.py           # MCP tools (stdio) -> calls the REST API
+│       └── server.py           # MCP tools (stdio or HTTP) -> calls the REST API
 │
 ├── migrations/                 # Alembic — SQLite schema only (Cosmos containers come from infra/)
 │   ├── env.py

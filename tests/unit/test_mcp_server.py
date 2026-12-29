@@ -9,16 +9,18 @@ from pathlib import Path
 from typing import Any, TextIO
 
 import httpx
+import httpx2
 import pytest
 import yaml
 from fastapi import FastAPI
 from mcp import Client, StdioServerParameters, stdio_client
+from mcp.client.streamable_http import streamable_http_client
 from pydantic import SecretStr
 
 from taxlens.agent.graph import get_graph
-from taxlens.config import McpSettings
+from taxlens.config import McpSettings, McpTransportSettings
 from taxlens.mcp_server import server
-from taxlens.mcp_server.server import build_server
+from taxlens.mcp_server.server import build_http_app, build_server
 from taxlens.security.auth import create_access_token
 from taxlens.storage.models import User
 from tests.fakes import FakeVectorStore, ScriptedChatModel, corpus_chunks, wire_qa
@@ -27,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TOKEN = "service-token-for-tests"
 TOOLS = {"ask_tax_question", "redact_pii", "compute_income_tax", "review_document"}
 ENV_NAMES = ("TAXLENS_API_URL", "TAXLENS_SERVICE_TOKEN", "TAXLENS_WORKSPACE_ID")
+MCP_TOKEN = "mcp-endpoint-token-for-tests-0123456789"
 
 
 def settings(token: str = TOKEN, workspace_id: str | None = "ws-a") -> McpSettings:
@@ -266,6 +269,69 @@ async def test_end_to_end_as_a_service_user(
     assert tax.structured_content["total_tax"] == 81_900
     assert review.is_error and "not_found (HTTP 404)" in review.content[0].text
     assert year.is_error and "unsupported_tax_year" in year.content[0].text
+
+
+# ── streamable HTTP ──────────────────────────────────────────────────────────
+
+
+def http_settings(**values: Any) -> McpTransportSettings:
+    values = {"transport": "streamable-http", "auth_token": SecretStr(MCP_TOKEN)} | values
+    return McpTransportSettings(_env_file=None, **values)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/mcp", "/", "/anything"])
+@pytest.mark.parametrize(
+    "authorization",
+    [None, "", "Bearer", "Bearer ", "Bearer wrong", f"Basic {MCP_TOKEN}", f"Bearer {TOKEN}", "é"],
+)
+async def test_http_without_the_right_token_is_refused(
+    path: str, authorization: str | None
+) -> None:
+    api = Api()
+    app = build_http_app(build_server(settings(), httpx.MockTransport(api)), http_settings())
+    headers = {} if authorization is None else {"Authorization": authorization.encode()}
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8090") as client:
+        response = await client.post(path, json={"jsonrpc": "2.0"}, headers=headers)
+    assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"] == "Bearer"
+    assert api.requests == []
+
+
+@pytest.mark.asyncio
+async def test_http_with_the_token_serves_the_tools() -> None:
+    api = Api()
+    server_ = build_server(settings(), httpx.MockTransport(api))
+    app = build_http_app(server_, http_settings())
+    async with (
+        server_.session_manager.run(),  # what uvicorn's lifespan does
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app),
+            headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+        ) as http,
+        Client(streamable_http_client("http://localhost:8090/mcp", http_client=http)) as client,
+    ):
+        assert {t.name for t in (await client.list_tools()).tools} == TOOLS
+        result = await client.call_tool("redact_pii", {"text": "PAN AAAPZ1234C"})
+    assert result.structured_content == {"ok": True}
+    # the API gets the service token, never the client's
+    assert api.requests[0].headers["Authorization"] == f"Bearer {TOKEN}"
+
+
+@pytest.mark.parametrize("token", ["", "short"])
+def test_http_does_not_start_without_a_strong_token(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    token: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TAXLENS_SERVICE_TOKEN", TOKEN)
+    monkeypatch.setenv("MCP_TRANSPORT", "streamable-http")
+    monkeypatch.setenv("MCP_AUTH_TOKEN", token)
+    assert server.main() == 1
+    assert "MCP_AUTH_TOKEN" in capsys.readouterr().err
 
 
 # ── the process ──────────────────────────────────────────────────────────────

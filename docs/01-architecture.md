@@ -251,7 +251,7 @@ Alternatives considered:
 |--------|-------|
 | Pinecone hosted sparse model (`pinecone-sparse-english-v0`) instead of local SPLADE | Simpler, but every chunk is sent to Pinecone Inference and counts against the monthly quota. Worth comparing in experiment E5 |
 | Separate dense and sparse Pinecone indexes + rerank | Pinecone also documents this pattern. More flexible, but two indexes and two queries |
-| Pinecone hosted reranker (e.g. `bge-reranker-v2-m3`) on the top 20 | A good quality boost; add it as experiment E8 |
+| Pinecone hosted reranker (e.g. `bge-reranker-v2-m3`) on the top 20 | Built as `RERANK=pinecone`, with a local alternative. Off by default ([E8](experiments/E8-rerank.md)) |
 | Qdrant / Oracle AI Vector Search | Added as extra backends in [Extensions](09-extensions.md) |
 | Azure AI Search, pgvector | Dropped by request |
 

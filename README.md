@@ -66,7 +66,9 @@ names, phone numbers) **before** any text reaches an LLM.
 > Llama with identical retrieval and one judge ([answer models](#answer-models-e6)); the Pinecone
 > row and the LLM numbers wait for the keys. Day 28: an MCP server gives AI agents four TaxLens
 > tools through the REST API ([setup](#use-it-from-an-ai-agent-mcp)), and `POST /calculate` computes
-> tax without an LLM. Next: day 29, the Hermes agent and a reranking experiment
+> tax without an LLM. Day 29: the MCP server over HTTP behind its own token, and optional reranking,
+> measured and left off ([E8](docs/experiments/E8-rerank.md)); the Hermes agent run waits for the
+> keys. Next: day 30, the release
 > ([progress](docs/04-build-guide.md#week-5--extensions-and-polish)).
 
 ## Why it's interesting
@@ -202,7 +204,8 @@ uv run python -m scripts.create_user --email mcp@example.com --service --workspa
 uv run python -m scripts.issue_token --email mcp@example.com --scope ask --scope redact --scope review
 ```
 
-Then add the server to your client's config: [MCP setup](docs/09-extensions.md#93-mcp-server).
+Then add the server to your client's config, over stdio or token-protected HTTP:
+[MCP setup](docs/09-extensions.md#93-mcp-server), [Hermes example](docs/examples/hermes-taxlens.md).
 
 ## Project layout
 
@@ -296,6 +299,7 @@ experiments.
 | E2 | chunk size | 256 / 512 / 1024 | pending | [E2–E4](docs/experiments/E2-E4.md) |
 | E3 | contextual chunk header | on / off | pending | [E2–E4](docs/experiments/E2-E4.md) |
 | E4 | chunks sent to the LLM (`k`) | 4 / 8 / 12 | pending | [E2–E4](docs/experiments/E2-E4.md) |
+| E8 | reranking the top 20 | none / MiniLM / bge-reranker-v2-m3 | hit@5 0.909 / 0.970 / 0.939, MRR 0.72 / 0.79 / 0.86, at 0 / 2.8 / 20.8 s on one CPU: off by default | [E8](docs/experiments/E8-rerank.md) |
 
 Current defaults: `alpha = 0.5`, chunk 512 / overlap 64, header on, section boost on, `k = 8`.
 They change only when an experiment says so. A Phoenix trace screenshot comes with the first

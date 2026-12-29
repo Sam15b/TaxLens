@@ -10,6 +10,7 @@ from eval import experiments as ex
 from eval.schema import GoldenItem
 from taxlens.agent.nodes import qa
 from taxlens.config import settings
+from taxlens.retrieval import rerank
 from taxlens.retrieval.base import ChunkRecord, chunk_id
 from taxlens.retrieval.hybrid_memory_store import HybridMemoryStore
 
@@ -68,6 +69,39 @@ def test_variants_cover_the_plan() -> None:
     assert [v.k for v in ex.variants("E4", BASE)] == [4, 8, 12]
     with pytest.raises(SystemExit):
         ex.variants("E9", BASE)
+
+
+def test_e8_reranks_and_reports_latency(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    models: list[str] = []
+
+    def scores(_: str, texts: Any) -> list[float]:
+        models.append(settings.rerank_local_model)
+        return [float("194J" in t) for t in texts]
+
+    monkeypatch.setattr(rerank, "local_scores", scores)
+    monkeypatch.setattr(settings, "pinecone_api_key", None)
+    monkeypatch.setattr(qa, "get_query_vector", lambda _: [1.0, 0.0])
+    monkeypatch.setattr(ex, "OUT", tmp_path)
+    monkeypatch.setattr(ex, "load_subset", lambda _: [question("q001")])
+    monkeypatch.setattr(ex, "local_store", lambda v, raw: corpus())
+    assert ex.main(["E8", "--alpha", "1.0"]) == 0
+    out = capsys.readouterr().out
+    assert models == [ex.MINILM, ex.BGE_V2_M3]
+    assert "p50 ms" in out and "| E8-minilm | 1.00 | 1.00 |" in out and "warm-up" not in out
+    assert settings.rerank == "none"
+
+
+def test_a_failing_reranker_stops_the_experiment(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_: Any) -> list[float]:
+        raise RuntimeError("no such model")
+
+    monkeypatch.setattr(rerank, "local_scores", broken)
+    monkeypatch.setattr(qa, "get_query_vector", lambda _: [1.0, 0.0])
+    variant = ex.replace(BASE, rerank="local")
+    with pytest.raises(SystemExit, match="no such model"):
+        ex.run_variant(variant, corpus(), [question("q001")])
 
 
 def test_overrides_restore_settings() -> None:

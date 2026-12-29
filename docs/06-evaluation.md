@@ -162,6 +162,7 @@ and `--backend pinecone --full --langsmith` runs them live, one LangSmith experi
 Write-ups: [E1](experiments/E1-alpha.md), [E2–E4](experiments/E2-E4.md).
 E6 is built (day 27): `uv run python -m eval.compare_llms`, write-up [E6](experiments/E6-llms.md).
 The vector backend benchmark is [backends](experiments/backends.md).
+E8 is run (day 29): `uv run python -m eval.experiments E8`, write-up [E8](experiments/E8-rerank.md).
 
 | Experiment | Variable | Expectation |
 |------------|----------|-------------|
@@ -173,7 +174,7 @@ The vector backend benchmark is [backends](experiments/backends.md).
 | E5 | BGE query prefix on/off; local SPLADE vs Pinecone `pinecone-sparse-english-v0` | Small but measurable |
 | E6 | Gemini vs Groq-Llama vs Ollama-Llama-8B | Quality / latency / cost trade-off |
 | E7 | citation retry on/off | Validity goes to ~1.0 at some latency cost |
-| E8 | Pinecone hosted reranker on top 20 → top 8 | Better precision, more latency + rerank quota |
+| E8 | A cross-encoder on top 20 → top 8: none / MiniLM / bge-reranker-v2-m3 / Pinecone hosted | Better order, more latency + rerank quota. **Measured:** hit@5 0.909 → 0.970 (MiniLM) at +2.8 s on one CPU, so off by default |
 
 ## 6.5 The CI eval gate
 

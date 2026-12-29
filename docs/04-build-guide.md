@@ -862,7 +862,10 @@ passes; merge to `main` deploys a new revision; uploading to `public/` triggers 
       (Qdrant and Oracle measured; the Pinecone row and the answer metrics need the keys, #29)
 - [x] LLM comparison (E6) runner and write-up (the run needs the keys and Ollama, #29)
 - [x] `mcp_server/server.py` over stdio, and `POST /calculate`
-- [ ] Connect it to your Hermes agent (day 29)
+- [x] MCP over streamable HTTP with its own bearer token
+- [ ] Connect it to your Hermes agent (config and task are [written](examples/hermes-taxlens.md);
+      the run needs Hermes and the keys, #29)
+- [x] Optional reranking and experiment E8 (off by default)
 - [ ] README: pitch, architecture diagram, eval results, screenshots (Swagger, Phoenix, CI gate),
       "how to run in 5 minutes", limitations
 - [ ] Record a 2-minute demo video
@@ -911,6 +914,14 @@ Details: [Extensions](09-extensions.md).
 > ([setup](09-extensions.md#93-mcp-server)). Still to do (#29): the demo's cited answer from
 > `ask_tax_question` on the real corpus, which needs the LLM and Pinecone keys; so far it is shown
 > with a fake model in the end-to-end test. Streamable HTTP and Hermes are day 29.
+>
+> **Progress (2026-12-27):** day 29 is done in code, without its Hermes demo. The MCP server also runs
+> over streamable HTTP (`MCP_TRANSPORT`, `docker compose --profile mcp`); every request needs
+> `MCP_AUTH_TOKEN`, and it won't start without a strong one. `RERANK=local|pinecone` reorders the top
+> 20 with a cross-encoder. E8 was measured in CI: hit@5 0.909 → 0.970 with MiniLM and MRR 0.72 → 0.86
+> with bge-reranker-v2-m3, at 2.8 and 20.8 s per question on one CPU, so it stays off
+> ([write-up](experiments/E8-rerank.md)). Still to do (#29): the Hermes transcript, the tool
+> description fixes it leads to (plan commit 3), and E8 with Pinecone's hosted reranker.
 
 **Definition of done:** a fresh clone → `docker compose up` → seeded → cited answer in under 10
 minutes, following only the README.
