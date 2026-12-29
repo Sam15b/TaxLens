@@ -1,6 +1,6 @@
-# CI eval gate, read by eval/check_thresholds.py. See docs/06-evaluation.md § 6.5.
+# Eval targets, read by eval/check_thresholds.py. See docs/06-evaluation.md § 6.5.
 
-[absolute]                 # hard floor for each metric
+[absolute]                 # target for each metric
 "hit@5"            = 0.85
 citation_precision = 0.85
 citation_validity  = 0.98
@@ -14,4 +14,5 @@ default = 0.03
 answer_correctness = 0.05  # the judge is noisier
 
 [run]
-max_error_rate = 0.05      # more errored questions than this fails the run, whatever the scores
+enforce = false            # false: report only, a miss is a warning. true: a miss fails CI
+max_error_rate = 0.05      # more errored questions than this is a miss, whatever the scores

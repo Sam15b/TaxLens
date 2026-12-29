@@ -30,8 +30,8 @@ POST /ask  {"question": "What is the TDS rate on fees for professional services?
 
 - **Citations are enforced, not requested.** Each `[S1]` is checked against the retrieved sources. If
   the check fails twice, the answer is "not found", never an unsupported claim.
-- **An eval gate stands in front of production.** 41 golden questions run on a PR, and a drop below a
-  floor or against the baseline blocks the image and the deploy
+- **Every PR is scored.** 41 golden questions run on a PR, and a drop below a floor or against the
+  baseline is flagged in a comment. One setting makes it block the image and the deploy
   ([does it catch a regression?](#quality-gate)).
 - **Privacy first.** PAN, Aadhaar, GSTIN, phone numbers, bank details and names are masked before the
   LLM, the search index and the traces. A CI test fails if any of it reaches a trace.
@@ -140,8 +140,9 @@ It runs as a subprocess of the client (stdio) or as an HTTP service behind its o
 
 ### Quality gate
 
-A metric fails when it is under its floor **or** has dropped too far from the recorded baseline. A red
-`eval` job stops the image build, and so the deploy.
+A metric misses when it is under its floor **or** has dropped too far from the recorded baseline. By
+default a miss is a warning, because free LLM tiers run out of daily requests mid-run. With
+`enforce = true` in `eval/thresholds.toml` it fails `eval`, which stops the image build and the deploy.
 
 | metric | floor | max drop | measured |
 |---|---:|---:|---:|

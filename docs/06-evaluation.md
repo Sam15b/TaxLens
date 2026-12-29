@@ -185,7 +185,10 @@ uv run python -m eval.check_thresholds                       # eval/results.json
 uv run python -m eval.check_thresholds r.json --allow-missing  # e.g. a retrieval-only run
 ```
 
-It writes `eval/summary.md` and exits 1 on failure. Beyond the sketch below: a `null` metric (no
+It writes `eval/summary.md`. **It is report only for now:** with `[run] enforce = false` a miss is a
+warning and the exit code stays 0, because the judge's free tier (100 requests a day) covers about
+two runs and a third would turn CI red. Set `enforce = true` (or pass `--enforce`) to exit 1 on a
+miss. A run with no results always fails. "Fails" below means a miss. Beyond the sketch below: a `null` metric (no
 applicable rows, e.g. no calc questions) is shown as n/a; a metric missing from the results fails
 unless `--allow-missing`; more than `[run] max_error_rate` (5%) errored questions fails the run;
 and with no `baseline.json` yet, only the floors apply.

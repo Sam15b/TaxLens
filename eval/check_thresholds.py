@@ -1,8 +1,13 @@
-"""The eval gate: fail when a metric is under its floor or has regressed against the baseline.
+"""The eval gate: flag a metric under its floor or regressed against the baseline.
 
     uv run python -m eval.check_thresholds                      # eval/results.json
     uv run python -m eval.check_thresholds eval/results.json --baseline eval/baseline.json
     uv run python -m eval.check_thresholds r.json --allow-missing   # e.g. a retrieval-only run
+    uv run python -m eval.check_thresholds --enforce                # exit 1 on a miss
+
+Report only by default (``[run] enforce = false``): a miss is shown as a warning and the exit code
+stays 0, because the free LLM tiers run out of daily requests and that would turn CI red. Set
+``enforce = true``, or pass ``--enforce``, to make a miss fail. A run with no results always fails.
 
 Rules (eval/thresholds.toml, docs/06-evaluation.md § 6.5), for every metric in ``[absolute]``:
 
@@ -15,7 +20,7 @@ Rules (eval/thresholds.toml, docs/06-evaluation.md § 6.5), for every metric in 
 The run fails as well when more than ``[run] max_error_rate`` of its questions errored, so a run
 that broke halfway can't pass on the questions that happened to finish. With no baseline file
 only the floors apply. The verdict is written as a markdown table to ``eval/summary.md`` (CI posts
-it to the PR) and printed. Exit code 0 = pass, 1 = fail.
+it to the PR) and printed. Exit code 0 = pass or report only, 1 = fail, 2 = no results file.
 """
 
 from __future__ import annotations
@@ -124,9 +129,14 @@ def _fmt(v: float | None) -> str:
 ICONS = {"pass": "✅", "fail": "❌", "n/a": "➖", "missing": "❌"}
 
 
-def render(verdict: Verdict, results: dict[str, Any]) -> str:
+def render(verdict: Verdict, results: dict[str, Any], *, enforce: bool = True) -> str:
     meta, summary = results.get("meta") or {}, results.get("summary") or {}
-    head = "✅ passed" if verdict.passed else "❌ failed"
+    miss = "❌" if enforce else "⚠️"
+    if verdict.passed:
+        head = "✅ passed"
+    else:
+        head = "❌ failed" if enforce else "⚠️ below target (report only)"
+    icons = ICONS | {"fail": miss, "missing": miss}
     lines = [
         f"## Eval gate: {head}",
         "",
@@ -137,10 +147,16 @@ def render(verdict: Verdict, results: dict[str, Any]) -> str:
         delta = "–" if r.value is None or r.baseline is None else f"{r.value - r.baseline:+.3f}"
         lines.append(
             f"| {r.metric} | {_fmt(r.value)} | {_fmt(r.baseline)} | {delta} | {r.floor} | "
-            f"{r.max_drop} | {ICONS[r.status]} |"
+            f"{r.max_drop} | {icons[r.status]} |"
         )
     if verdict.failures:
-        lines += ["", "**Failures**", "", *[f"- {f}" for f in verdict.failures]]
+        title = "**Failures**" if enforce else "**Warnings**"
+        lines += [
+            "",
+            title,
+            "",
+            *[f"- {f}" for f in verdict.failures],
+        ]
     if verdict.notes:
         lines += ["", *[f"> {n}" for n in verdict.notes]]
     run = (
@@ -166,6 +182,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--thresholds", type=Path, default=EVAL / "thresholds.toml")
     p.add_argument("--summary", type=Path, default=EVAL / "summary.md")
     p.add_argument("--allow-missing", action="store_true", help="don't fail on absent metrics")
+    p.add_argument("--enforce", action="store_true", help="exit 1 on a miss, whatever the config")
     a = p.parse_args(argv)
 
     if not a.results.is_file():
@@ -176,11 +193,13 @@ def main(argv: list[str] | None = None) -> int:
     cfg = tomllib.loads(a.thresholds.read_text(encoding="utf-8"))
 
     verdict = check(results, baseline, cfg, allow_missing=a.allow_missing)
-    text = render(verdict, results)
+    has_results = bool((results.get("summary") or {}).get("n"))
+    enforce = a.enforce or bool(cfg.get("run", {}).get("enforce", True)) or not has_results
+    text = render(verdict, results, enforce=enforce)
     a.summary.parent.mkdir(parents=True, exist_ok=True)
     a.summary.write_text(text, encoding="utf-8")
     sys.stdout.buffer.write(text.encode("utf-8"))  # emoji-safe on a cp1252 Windows console
-    return 0 if verdict.passed else 1
+    return 0 if verdict.passed or not enforce else 1
 
 
 if __name__ == "__main__":
