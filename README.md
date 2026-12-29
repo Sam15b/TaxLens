@@ -5,85 +5,43 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 
-**An AI tax & legal document assistant for Indian tax law.** It answers questions about the
-Income-tax Acts (1961 and 2025), CBDT circulars and GST notifications, and every answer cites its
-sources. It reviews uploaded client documents, and it masks personal data (PAN, Aadhaar, GSTIN,
-names, phone numbers) **before** any text reaches an LLM.
+**Ask a question about Indian tax law and get an answer you can check: every paragraph cites the
+section, circular or notification it came from, and personal data is masked before any AI model sees
+it.**
 
-> **Status:** 🚧 Sprints 1–4 done in code ([retro 1](docs/retros/sprint-1.md),
-> [retro 3](docs/retros/sprint-3.md)). Finished: ingestion of the
-> public corpus (Acts, circulars, GST notifications) into a Pinecone hybrid index (BGE + SPLADE,
-> RRF section boost), a Gemini → Groq LLM factory, and `POST /ask`, which answers with validated
-> `[S#]` citations or "not found". Sprint 2, days 7–8: the LangGraph router (qa / calc / refuse)
-> with guards and a citation retry loop, and a deterministic FY 2025-26 tax calculator (the LLM
-> only extracts the inputs). Days 9–10: a 100-question golden set checked against the source text,
-> deterministic evaluators plus an LLM judge, and an eval runner. Day 11: Phoenix tracing
-> (one trace per request, `trace_id` + `X-Request-Id` in responses), LangSmith datasets and
-> experiments, and an eval gate that fails on floors or regressions. Day 12: a retrieval
-> experiment runner (E1–E4) on an offline hybrid index; the runs themselves and the first eval
-> baseline are still to do ([eval results](#eval-results)). Sprint 2 is done
-> ([retro](docs/retros/sprint-2.md)). Sprint 3, day 13: PII masking for Indian documents (PAN,
-> Aadhaar, GSTIN, IFSC, bank account, phone, email, names) and `POST /redact`. Day 14:
-> every question is masked before the LLM or a trace sees it (a CI test fails if PII reaches a
-> span), prompt injections are refused, and suspicious chunks are kept out of retrieval. Day 15:
-> OAuth2 password login with JWTs, scopes on every route (`ask`, `redact`, ...) and workspace
-> membership checked against the database on each request. Day 16: client workspaces are isolated
-> in Pinecone and the repository (a cross-tenant test per layer), every API call writes one
-> append-only audit row that admins can list, and documents can be deleted everywhere. Day 17:
-> `POST /ingest` stores uploads in Blob and queues them; a worker (`--loop` locally, `--once` as a
-> job, poison queue after 5 failures) masks client text before chunking and indexes it; and
-> `POST /review` returns masked findings that cite the public corpus. Day 18: `docker compose up`
-> runs the whole stack (models baked into the image, migrations on start, health checks), the
-> Cosmos DB repository passes the same contract tests as SQLite (on the emulator in CI), and a
-> smoke script runs the demo end to end. Sprint 4, day 19: `infra/deploy.sh` provisions the
-> Azure foundations (storage + queues, Event Grid, free-tier Cosmos DB, Key Vault, a managed
-> identity with data-plane roles) and is safe to re-run; it's tested against a fake `az`, and the
-> first real run is still to do. Day 20: the same script deploys the API as a scale-to-zero
-> Container App and the indexer as a queue-triggered Container Apps Job, both running a public
-> GHCR image with a managed identity and Key Vault references (no keys in the apps); a
-> [runbook](docs/runbook.md) covers the first deployment, logs, rollback and clean-up. Day 21: CI
-> builds every PR, and every merge to `main` pushes a `sha-<commit>` image, deploys it over OIDC
-> (no Azure secrets in GitHub) and smoke-tests the new revision; `/ready` checks every dependency
-> and gitleaks scans each change. Day 22: every PR runs the 41-question CI subset against its own
-> throwaway Pinecone namespaces and gets one comment with the metrics table, edited on each push;
-> a failed gate stops the image build and so the deploy. A nightly run scores the whole golden set
-> as a LangSmith experiment, and the baseline only changes through a PR a workflow opens. The
-> first live runs wait for the API keys. Day 23: the gate fails a deliberately worse retrieval
-> setting in an offline run ([quality gate](#quality-gate)); rate limits on `/ask`, `/review` and
-> login; uploads are cut off at the size limit before authentication, and password-protected or
-> overlong PDFs fail with a clear reason; `pip-audit` and Dependabot watch the dependencies. Day 24:
-> four bugs found by using the app with failing providers and real memory limits are fixed (503s
-> instead of bare 500s, an indexer that fits its 2 GiB and survives documents that take hours, no
-> review of a half-visible document, working Dependabot updates), and the image is a quarter
-> smaller. Sprint 4 is done in code ([retro](docs/retros/sprint-4.md)); the live deployment and the
-> demo wait for the keys. Day 25: `VECTOR_BACKEND=qdrant` swaps in a Qdrant backend (dense + BM25,
-> RRF on the server), and one contract suite now tests Pinecone and Qdrant alike: in process on
-> every PR, against a real server in CI. Day 26: `VECTOR_BACKEND=oracle` runs on Oracle Database
-> Free (AI Vector Search + Oracle Text, RRF in Python) and passes the same contract suite on a real
-> database in CI, so three backends now pass one set of tests. Day 27: a benchmark of those
-> backends on the same corpus and questions, measured on real Qdrant and Oracle servers in CI
-> ([vector backends](#vector-backends)), and an E6 runner comparing Gemini, Groq-Llama and a local
-> Llama with identical retrieval and one judge ([answer models](#answer-models-e6)); the Pinecone
-> row and the LLM numbers wait for the keys. Day 28: an MCP server gives AI agents four TaxLens
-> tools through the REST API ([setup](#use-it-from-an-ai-agent-mcp)), and `POST /calculate` computes
-> tax without an LLM. Next: day 29, the Hermes agent and a reranking experiment
-> ([progress](docs/04-build-guide.md#week-5--extensions-and-polish)).
+```text
+POST /ask  {"question": "What is the TDS rate on fees for professional services?"}
+
+{ "answer": "Tax is deducted at 10% on fees for professional services [S1].",
+  "found": true,
+  "citations": [{ "ref": "S1", "title": "Income-tax Act, 1961, s. 194J", "page": ..., "source_url": ... }],
+  "disclaimer": "Informational only. Not legal or tax advice." }
+```
+
+(The shape of a response, shortened; not a recorded run.)
+
+> **Status: v1.0.0, feature complete and not deployed.** Everything below is built and tested. The
+> live deployment, the LLM scores and a demo video wait for the API keys and an Azure subscription
+> ([#29](https://github.com/Sam15b/TaxLens/issues/29)). Every number here comes from a recorded run;
+> what hasn't been measured says so. [Limitations](docs/limitations.md) ·
+> [Changelog](CHANGELOG.md)
 
 ## Why it's interesting
 
-- **Citations are enforced, not just requested.** Every `[S1]` reference is checked against the
-  retrieved sources. An answer whose citations don't check out is never returned as a sourced answer.
-- **An eval gate in CI.** A golden set of about 100 questions runs on every PR, and the PR fails if
-  retrieval or answer accuracy drops below a threshold.
-- **PII masking first.** Presidio plus custom Indian recognizers mask PII before any LLM call and
-  before anything is traced.
-- **Hybrid retrieval.** Pinecone combines dense (BGE) and sparse (SPLADE) vectors, with
-  a boost for exact section matches such as `80C`, `194J` and `Circular 3/2025`.
-- **One contract, several vector stores.** `VECTOR_BACKEND=qdrant` swaps in Qdrant (dense + BM25,
-  fused by RRF on the server). The same contract tests run on both backends
-  ([how they differ](docs/09-extensions.md#qdrant-backend-built-on-day-25)).
-- **Multi-tenant.** Each client workspace gets its own Pinecone namespace, and every repository
-  call is scoped to a workspace. There is also an append-only audit log.
+- **Citations are enforced, not requested.** Each `[S1]` is checked against the retrieved sources. If
+  the check fails twice, the answer is "not found", never an unsupported claim.
+- **An eval gate stands in front of production.** 41 golden questions run on a PR, and a drop below a
+  floor or against the baseline blocks the image and the deploy
+  ([does it catch a regression?](#quality-gate)).
+- **Privacy first.** PAN, Aadhaar, GSTIN, phone numbers, bank details and names are masked before the
+  LLM, the search index and the traces. A CI test fails if any of it reaches a trace.
+- **One contract, three vector databases.** Pinecone, Qdrant and Oracle implement the same interface
+  and the same contract tests ([benchmark](#vector-backends)).
+- **Multi-tenant.** Each client has its own Pinecone namespace, checked membership on every request,
+  and an append-only audit log.
+- **The LLM never does arithmetic.** It extracts the inputs; tested Python computes the tax.
+- **Usable by AI agents** through an [MCP server](#use-it-from-an-ai-agent-mcp) that has no more
+  rights than any other API user.
 
 ## Architecture
 
@@ -120,50 +78,23 @@ flowchart LR
   kv -.-> job
 ```
 
-A question is masked and checked for injection, routed, answered from retrieved sources only, and
-its citations are validated before anything is returned. Uploads are queued and indexed by a
+A question is masked and checked for prompt injection, routed, answered from retrieved sources only,
+and its citations are validated before anything is returned. Uploads are queued and indexed by a
 separate job, so a 1,000-page Act never blocks the API.
-[More: components, data model, decisions](docs/01-architecture.md).
+[Components, data model and decisions](docs/01-architecture.md).
 
-## Deployment on Azure (free tiers)
-
-> **Status:** scripted and tested, **not live yet**: the first real run waits for the Azure
-> subscription and the API keys ([#29](https://github.com/Sam15b/TaxLens/issues/29)).
-
-`infra/deploy.sh` creates everything below and is safe to re-run
-([runbook](docs/runbook.md)). Expected cost while idle: about ₹0.
-
-| Resource | Used for | Free tier |
-|---|---|---|
-| Container App `ca-taxlens-api` | The API, 1 CPU / 2 GiB, 0–1 replicas | Monthly free grant; nothing while idle |
-| Container Apps Job `caj-taxlens-indexer` | Indexing, started by queue messages | Same grant; runs only when there is work |
-| Cosmos DB for NoSQL | Users, workspaces, documents, audit log | 1,000 RU/s + 25 GB |
-| Storage account | Uploaded PDFs, `ingest-jobs` and `ingest-poison` queues | Pennies |
-| Event Grid | Bulk-loaded public PDFs → queue | Covers this volume |
-| Key Vault + managed identity | Secrets; the apps hold no keys | Pennies; identity free |
-| Pinecone Starter, GHCR | Vectors; the public Docker image | Free |
-
-**How CI deploys.** On a PR: lint, tests, the Cosmos emulator, secret scan, the eval gate, and the
-image built and run under its replica's limits. On `main` the image is pushed to GHCR as
-`sha-<commit>`, deployed over OIDC (no Azure secret in GitHub), and smoke-tested: `/ready`,
-`/health`, one `/ask`. If the eval gate fails, or is skipped because its keys aren't set, nothing
-is deployed. A rollback is one command, since tags are never reused.
-
-## Stack (free tiers to start)
-
-| Concern | Choice |
+| Concern | Choice (all free tiers) |
 |---------|--------|
-| API | FastAPI, OAuth2 + JWT, OpenAPI docs |
-| Orchestration | LangGraph router: Q&A / document review / tax calculator |
+| API | FastAPI, OAuth2 + JWT with scopes |
+| Orchestration | LangGraph: Q&A / document review / tax calculator |
 | Ingestion | LlamaIndex, PyMuPDF, section-aware chunking |
-| LLMs | Gemini API (primary), Groq (fallback), Ollama (local Llama) |
-| Embeddings | FastEmbed, run locally: `bge-small-en-v1.5` (dense) + SPLADE (sparse) |
-| Vector DB | Pinecone serverless (Starter plan), one namespace per workspace; Qdrant (dense + BM25) as a second backend |
-| App data | SQLite (local/CI) and Azure Cosmos DB (free tier), behind a `Repository` interface |
-| Async indexing | Azure Storage Queue → Container Apps Job |
-| Hosting / secrets | Azure Container Apps, Key Vault, managed identity |
-| Evals / tracing | Golden set + LangSmith experiments, Arize Phoenix |
-| CI/CD | GitHub Actions: lint → test → eval gate → Docker build → deploy |
+| LLMs | Gemini, falling back to Groq; Ollama for fully local use |
+| Embeddings | On the CPU with FastEmbed: `bge-small-en-v1.5` (dense) + SPLADE (sparse) |
+| Vector DB | Pinecone serverless; Qdrant or Oracle Database Free instead |
+| App data | SQLite locally, Azure Cosmos DB in the cloud, one `Repository` interface |
+| Azure | Container Apps (API + queue-triggered job), Blob, Storage Queue, Event Grid, Key Vault |
+| Evals / tracing | Golden set + LangSmith, Arize Phoenix |
+| CI/CD | GitHub Actions: lint → test → eval gate → image → deploy → smoke test |
 
 ## Quick start
 
@@ -189,124 +120,70 @@ docker compose up -d azurite phoenix      # just the emulators, then:
 uv run alembic upgrade head; uv run uvicorn taxlens.main:app --reload
 ```
 
-Full setup: [docs/03-local-setup.md](docs/03-local-setup.md).
+Full setup, including downloading and indexing the corpus: [docs/03-local-setup.md](docs/03-local-setup.md).
 
 ## Use it from an AI agent (MCP)
 
-An MCP server gives any MCP client four tools: `ask_tax_question`, `compute_income_tax`,
-`redact_pii` and `review_document`. It only calls the REST API with a service token, so the agent
-gets the same scopes, workspace checks, masking and audit log as any other user.
+Four tools for any MCP client: `ask_tax_question`, `compute_income_tax`, `redact_pii` and
+`review_document`. The server only calls the REST API with a service token, so an agent gets the same
+scopes, workspace checks, masking and audit log as anyone else.
 
 ```powershell
 uv run python -m scripts.create_user --email mcp@example.com --service --workspace "Client A"
 uv run python -m scripts.issue_token --email mcp@example.com --scope ask --scope redact --scope review
 ```
 
-Then add the server to your client's config: [MCP setup](docs/09-extensions.md#93-mcp-server).
+It runs as a subprocess of the client (stdio) or as an HTTP service behind its own bearer token:
+[setup](docs/09-extensions.md#93-mcp-server), [example with a Hermes agent](docs/examples/hermes-taxlens.md).
 
-## Project layout
+## Results
 
-```text
-taxlens/        application package (api, agent, ingestion, retrieval, llm, tools, security, storage, worker, ...)
-tests/          unit / integration / eval tests
-eval/           golden set, evaluators, thresholds for the CI gate
-data/           source manifest (PDFs are downloaded, not committed)
-scripts/        download, seed, init Pinecone, create user
-infra/          Azure provisioning
-docs/           architecture and build guide
-```
+### Quality gate
 
-Details: [docs/02-project-structure.md](docs/02-project-structure.md).
+A metric fails when it is under its floor **or** has dropped too far from the recorded baseline. A red
+`eval` job stops the image build, and so the deploy.
 
-## Documentation
-
-| | |
-|---|---|
-| [Architecture](docs/01-architecture.md) | System design, Pinecone hybrid search, data model, decisions |
-| [Build guide](docs/04-build-guide.md) | 5-week plan with code skeletons |
-| [API reference](docs/05-api-reference.md) | `/ask`, `/calculate`, `/review`, `/redact`, `/ingest` contracts |
-| [Evaluation](docs/06-evaluation.md) | Golden set, metrics, CI eval gate |
-| [Security & compliance](docs/07-security-compliance.md) | PII masking, isolation, audit, prompt injection |
-| [Deployment & CI/CD](docs/08-deployment-cicd.md) | Azure (free tiers) + GitHub Actions |
-
-## Quality gate
-
-Every PR runs 41 golden questions through the whole system, and a PR that makes the answers worse
-can't reach production: a red `eval` job stops the image build, and so the deploy. A metric fails
-when it is under its floor **or** has dropped too far from the recorded baseline.
-
-| metric | floor | max drop vs baseline |
-|---|---:|---:|
-| hit@5 (a right source in the top 5) | 0.85 | 0.03 |
-| citation precision | 0.85 | 0.03 |
-| citation validity | 0.98 | 0.03 |
-| must-include rate | 0.75 | 0.03 |
-| answer correctness (LLM judge) | 0.70 | 0.05 |
-| refusal accuracy | 0.85 | 0.03 |
-| calculator exact match | 1.00 | 0.03 |
+| metric | floor | max drop | measured |
+|---|---:|---:|---:|
+| hit@5 (a right source in the top 5) | 0.85 | 0.03 | 0.909 (offline, CI subset) |
+| citation precision | 0.85 | 0.03 | pending |
+| citation validity | 0.98 | 0.03 | pending |
+| must-include rate | 0.75 | 0.03 | pending |
+| answer correctness (LLM judge) | 0.70 | 0.05 | pending |
+| refusal accuracy | 0.85 | 0.03 | pending |
+| calculator exact match | 1.00 | 0.03 | pending |
 
 **Does it catch a regression?** Retrieving one chunk instead of eight (`RETRIEVAL_K=1`) is a
-one-character change that breaks no unit test. Scored by the same gate script:
+one-character change that breaks no unit test. Scored by the same gate script, offline (2026-12-12,
+the CI corpus of 1,600 chunks on an in-memory index that ranks like the Pinecone one):
 
 | run | hit@5 | gate |
 |---|---:|:---:|
-| `k = 8` (current default) | 0.909 | ✅ passed |
+| `k = 8` (default) | 0.909 | ✅ passed |
 | `k = 1` | 0.576 | ❌ `0.576 < floor 0.85; dropped 0.333 vs baseline 0.909 (max 0.03)` |
 
-These are **offline, retrieval-only** runs (2026-12-12): the CI corpus (1,600 chunks) and subset on
-the in-memory index that ranks like the Pinecone one, so the LLM metrics aren't scored. The live
-demo, a PR with a red `eval` check, needs the API keys in the repository and is still to do
-([steps](docs/runbook.md#54-proving-the-gate-once-when-the-keys-exist)); its link and
-screenshot go here. Until the keys are set, the `eval` job is skipped with a notice.
+The pending rows need a real LLM. Until the keys exist, CI skips the `eval` job with a notice, and with
+it the deploy ([how it is measured](docs/06-evaluation.md),
+[live proof, step by step](docs/runbook.md#54-proving-the-gate-once-when-the-keys-exist)).
 
-## Eval results
+### Reranking (E8)
 
-> **No live numbers yet.** The eval pipeline is complete, but the full run (and with it
-> `eval/baseline.json`) needs the Pinecone, Gemini/Groq and LangSmith keys. The offline retrieval
-> experiments need no keys; so far only the gate check above has run, on the CI subset. Every
-> cell below is filled from a recorded run, never estimated.
+Is it worth letting a cross-encoder reorder the top 20 before the best 8 go to the LLM? Same offline
+setup, 33 scored questions:
 
-**How it's measured** ([details](docs/06-evaluation.md)): a 100-question golden set, each
-answer checked against the source text (Act sections, old→new Act mappings, CBDT circulars, GST
-notifications, calculations, multi-hop and out-of-scope questions). Deterministic evaluators score
-retrieval and citations, and an LLM judge from a different provider scores answer correctness.
-CI fails a PR that drops below a floor or regresses against the baseline.
+| variant | hit@5 | MRR | added per question, 1 CPU |
+|---|---:|---:|---:|
+| none (default) | 0.909 | 0.72 | – |
+| MiniLM, 80 MB | 0.970 | 0.79 | 2.8 s |
+| bge-reranker-v2-m3 int8, 570 MB | 0.939 | 0.86 | 20.8 s |
 
-| metric | floor | current |
-|---|---:|---:|
-| hit@5 | 0.85 | pending |
-| citation precision | 0.85 | pending |
-| citation validity | 0.98 | pending |
-| must-include rate | 0.75 | pending |
-| answer correctness (judge) | 0.70 | pending |
-| refusal accuracy | 0.85 | pending |
-| calculator exact match | 1.00 | pending |
-
-### Retrieval experiments
-
-Each experiment changes one setting. `uv run python -m eval.experiments E1 E1b` runs them
-offline on a local index that scores exactly like the Pinecone one (BGE + SPLADE, `alpha`-weighted,
-RRF section boost); `--backend pinecone --full --langsmith` reruns them live as LangSmith
-experiments.
-
-| id | question | values | result | write-up |
-|----|----------|--------|--------|----------|
-| E1 | dense vs sparse weight (`HYBRID_ALPHA`) | 1.0 / 0.7 / 0.5 / 0.3 / 0.0 | pending | [E1](docs/experiments/E1-alpha.md) |
-| E1b | section-boost query on/off | on / off × each alpha | pending | [E1](docs/experiments/E1-alpha.md) |
-| E2 | chunk size | 256 / 512 / 1024 | pending | [E2–E4](docs/experiments/E2-E4.md) |
-| E3 | contextual chunk header | on / off | pending | [E2–E4](docs/experiments/E2-E4.md) |
-| E4 | chunks sent to the LLM (`k`) | 4 / 8 / 12 | pending | [E2–E4](docs/experiments/E2-E4.md) |
-
-Current defaults: `alpha = 0.5`, chunk 512 / overlap 64, header on, section boost on, `k = 8`.
-They change only when an experiment says so. A Phoenix trace screenshot comes with the first
-live run.
+Better order, but one or two questions for seconds of waiting, so it is off by default
+([write-up](docs/experiments/E8-rerank.md)).
 
 ### Vector backends
 
-The same corpus (1,600 chunks with the same BGE vectors), questions and timing loop on each
-`VectorStore` backend: `uv run python -m eval.benchmark_backends`, run by CI's `benchmark`
-workflow on real Qdrant and Oracle servers.
-[Setup, interpretation and caveats](docs/experiments/backends.md).
+The same 1,600 chunks, vectors and questions on real servers in CI
+([setup and caveats](docs/experiments/backends.md)):
 
 <!-- rendered by: uv run python -m eval.benchmark_backends --render eval/benchmarks/backends.json -->
 | Backend | hit@5 | MRR | citation precision | answer correctness | p50 search ms | p95 search ms | index time (1,600 chunks) |
@@ -315,33 +192,52 @@ workflow on real Qdrant and Oracle servers.
 | oracle | 0.849 | 0.707 | – | – | 4.4 | 10.1 | 1.5 s |
 <!-- end rendered -->
 
-At this size the two measured backends tie on retrieval (29 vs 28 of 33 questions with a right
-source in the top 5; the Pinecone-equivalent local index gets 30), and both answer in a few
-milliseconds (median) on the same machine; Oracle's p95 is longer. A second run agreed on the
-scores, with every latency about 60% higher on a slower runner. Pinecone (over the network, so not directly
-comparable) and the answer columns wait for the API keys (#29).
+Qdrant and Oracle tie on retrieval here (29 and 28 of 33 questions with a right source in the top 5).
+The Pinecone row and the answer columns wait for the keys.
 
-### Answer models (E6)
+### Experiments still to run
 
-Gemini 3.5 Flash-Lite, Groq's gpt-oss 120B and Ollama's Llama 3.1 8B on the CI subset, with the same
-retrieved chunks for all three, no fallback, and one judge from a third family:
-`uv run python -m eval.compare_llms`. [Method and decision rules](docs/experiments/E6-llms.md).
+The runners exist and the decision rules are written down in advance; the defaults (`alpha` 0.5, chunks
+of 512 tokens, `k` 8, Gemini → Groq) only change on a result.
 
-| Model | answer correctness | citation validity | p50 s | p95 s | tokens / question |
-|---|---:|---:|---:|---:|---:|
-| gemini:gemini-3.5-flash-lite | pending | | | | |
-| groq:openai/gpt-oss-120b | pending | | | | |
-| ollama:llama3.1:8b | pending | | | | |
+| id | question | run it |
+|----|----------|--------|
+| [E1](docs/experiments/E1-alpha.md) | How much dense against sparse? Is the section boost worth it? | `python -m eval.experiments E1 E1b` |
+| [E2–E4](docs/experiments/E2-E4.md) | Chunk size, contextual header, chunks sent to the LLM | `python -m eval.experiments E2 E3 E4` |
+| [E6](docs/experiments/E6-llms.md) | Gemini, Groq's gpt-oss or a local Llama? | `python -m eval.compare_llms` |
 
-Pending the Gemini and Groq keys and a running Ollama (#29). The rule is fixed in advance: the
-default is the most correct model that clears the 0.98 citation-validity floor, the fallback the
-best model from another provider, and Ollama the choice when a document must stay on the machine.
-Until the run, the defaults stay Gemini → Groq.
+## Deployment
+
+`infra/deploy.sh` creates the whole Azure setup and is safe to re-run ([runbook](docs/runbook.md)). It
+scales to zero, so idle cost should be about ₹0, and the first request after a quiet spell will wait
+for a cold start. The apps hold no keys: a managed identity reads Key Vault, and GitHub deploys over
+OIDC. Images are tagged by commit, so a rollback is one command. **It has been tested against a fake
+`az` only**; there is no live URL yet.
 
 ## Data handling
 
 - The public corpus is Government of India publications, cited with source URLs.
-- Client documents are masked before they are chunked, embedded or sent to an LLM.
+- Client documents are masked before they are chunked, embedded or sent to an LLM. The original file
+  stays in Blob Storage until the document is deleted.
 - Free tiers of LLM providers may retain prompts. Use paid tiers or the local Ollama model for
   real client data. On the Pinecone Starter plan, data is hosted in the US.
 - Outputs are informational and **not tax or legal advice**.
+
+## Limitations
+
+The corpus is 17 documents, the calculator covers FY 2025-26 without surcharge or capital gains, scanned
+PDFs are not read, and a valid citation doesn't prove that the sentence is right. The full list, with
+where the system is likely to fail: [docs/limitations.md](docs/limitations.md).
+
+## Documentation
+
+| | |
+|---|---|
+| [Architecture](docs/01-architecture.md) | System design, hybrid search, data model, decisions |
+| [Project structure](docs/02-project-structure.md) | Where everything lives |
+| [API reference](docs/05-api-reference.md) | `/ask`, `/calculate`, `/review`, `/redact`, `/ingest` |
+| [Evaluation](docs/06-evaluation.md) | Golden set, metrics, CI eval gate |
+| [Security & compliance](docs/07-security-compliance.md) | PII masking, isolation, audit, prompt injection |
+| [Deployment & CI/CD](docs/08-deployment-cicd.md) | Azure (free tiers) + GitHub Actions |
+| [Extensions](docs/09-extensions.md) | Qdrant, Oracle, MCP |
+| [Build log](docs/04-build-guide.md) and [retros](docs/retros/project.md) | How it was built, day by day |

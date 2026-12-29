@@ -47,6 +47,23 @@ services:
     command: python -m taxlens.worker.indexer --loop
 
   # ── optional profiles ─────────────────────────────
+  # MCP over HTTP: http://localhost:8090/mcp. TAXLENS_SERVICE_TOKEN and MCP_AUTH_TOKEN come from
+  # .env; it exits at once without them. Published on this machine only: put TLS in front of it
+  # before any other machine sends it a token.
+  mcp:
+    image: taxlens:local
+    profiles: ["mcp"]
+    env_file: [{ path: .env, required: false }]
+    environment:
+      MCP_TRANSPORT: streamable-http
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "8090"
+      TAXLENS_API_URL: http://api:8000
+    ports: ["127.0.0.1:8090:8090"]
+    depends_on:
+      api: { condition: service_healthy }
+    command: python -m taxlens.mcp_server.server
+
   # Repository contract tests on Cosmos DB: up -d cosmos, then `uv run pytest -m cosmos`.
   # HTTP on 8081 (gateway), 1234 (Data Explorer); health probes on 8080 (/ready).
   cosmos:

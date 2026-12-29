@@ -23,6 +23,7 @@ masked **before** any text reaches an LLM.
 | 9 | [Extensions](09-extensions.md) | Multiple vector-store backends (Pinecone, Qdrant, Oracle), the MCP server |
 | 10 | [Agile workflow](10-agile-workflow.md) | GitHub Projects board, sprints, issue and PR templates |
 | 11 | [Runbook](runbook.md) | First Azure deployment step by step, reading logs, rolling back, stopping costs |
+| 12 | [Limitations](limitations.md) | What is unproven, what it can't answer, where it can be wrong, future work |
 
 ## Tech stack at a glance
 
@@ -42,7 +43,7 @@ masked **before** any text reaches an LLM.
 | App data (users, workspaces, documents, audit) | **SQLite** locally and in CI, **Azure Cosmos DB for NoSQL** in the cloud, behind one `Repository` interface |
 | Evaluation | Golden set of about 100 questions, LangSmith experiments, CI gate |
 | Tracing | Arize Phoenix (OpenTelemetry / OpenInference) |
-| PII | Microsoft Presidio, plus your Redact rules ported in as custom recognizers |
+| PII | Microsoft Presidio, plus custom recognizers for Indian identifiers and names |
 | Tests / CI | pytest, ruff, mypy, GitHub Actions: lint → test → eval → build → deploy |
 | Extensions | Qdrant and Oracle Database Free vector backends, MCP server |
 

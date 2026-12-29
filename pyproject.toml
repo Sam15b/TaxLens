@@ -1,6 +1,6 @@
 [project]
 name = "taxlens"
-version = "0.1.0"
+version = "1.0.0"
 description = "AI tax & legal document assistant for Indian tax law: cited answers, document review, PII masking."
 readme = "README.md"
 # Keep in sync with requirements.txt / requirements-dev.txt.

@@ -59,6 +59,12 @@ class Settings(BaseSettings):
     hybrid_alpha: float = 0.5  # 1 = dense only, 0 = sparse only
     retrieval_k: int = 8
     section_boost: bool = True  # second, section-filtered query merged by RRF
+    # Reranking (taxlens/retrieval/rerank.py, experiment E8): the store returns this many
+    # candidates, a cross-encoder orders them, and the best RETRIEVAL_K are kept.
+    rerank: Literal["none", "pinecone", "local"] = "none"
+    rerank_candidates: int = Field(default=20, ge=1, le=100)  # 100 = Pinecone's limit per request
+    rerank_local_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"  # FastEmbed, 80 MB
+    rerank_pinecone_model: str = "bge-reranker-v2-m3"  # Starter plan: 500 requests a month
     # Qdrant (docs/09-extensions.md § 9.1): a server URL, or ":memory:" for the in-process mode
     # (one process only, nothing kept: tests and quick demos).
     qdrant_url: str = "http://localhost:6333"
@@ -131,6 +137,28 @@ class McpSettings(BaseSettings):
     api_url: AnyHttpUrl = AnyHttpUrl("http://localhost:8000")
     service_token: SecretStr  # from scripts/issue_token.py
     workspace_id: str | None = Field(default=None, max_length=64)  # None: the public corpus only
+
+
+class McpTransportSettings(BaseSettings):
+    """How MCP clients reach the MCP server: stdio, or HTTP behind a bearer token of its own."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="MCP_", env_file=".env", env_ignore_empty=True, extra="ignore"
+    )
+
+    transport: Literal["stdio", "streamable-http"] = "stdio"
+    # What clients send to this server. Not the service token: that one never leaves the server.
+    auth_token: SecretStr | None = None
+    host: str = "127.0.0.1"
+    port: int = Field(default=8090, ge=1, le=65535)
+
+    @model_validator(mode="after")
+    def _http_needs_a_token(self) -> "McpTransportSettings":
+        """Everyone who reaches the endpoint acts as its service user, so there is no open mode."""
+        token = self.auth_token.get_secret_value() if self.auth_token else ""
+        if self.transport == "streamable-http" and len(token.encode()) < 32:
+            raise ValueError("MCP_AUTH_TOKEN must be a random value of at least 32 bytes")
+        return self
 
 
 @lru_cache

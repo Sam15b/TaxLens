@@ -41,6 +41,8 @@ TaxLens/
 │   │       ├── ask.py          # POST /ask
 │   │       ├── review.py       # POST /review
 │   │       ├── redact.py       # POST /redact
+│   │       ├── calculate.py    # POST /calculate (no LLM)
+│   │       ├── admin.py        # GET /admin/audit
 │   │       └── health.py       # GET /health, GET /ready
 │   │
 │   ├── agent/                  # LangGraph orchestration
@@ -69,6 +71,7 @@ TaxLens/
 │   │   ├── __init__.py
 │   │   ├── base.py             # VectorStore Protocol, ChunkRecord, SearchHit, SearchFilters
 │   │   ├── factory.py          # get_vector_store() based on settings.vector_backend
+│   │   ├── rerank.py           # optional cross-encoder reranking (RERANK)
 │   │   ├── fusion.py           # rrf_fuse() — shared by backends that fuse in Python
 │   │   ├── query_parser.py     # pulls "80C", "Circular 3/2025" out of the question
 │   │   ├── pinecone_store.py   # primary backend: dense + SPLADE hybrid, namespaces
@@ -89,8 +92,8 @@ TaxLens/
 │   │
 │   ├── security/
 │   │   ├── __init__.py
-│   │   ├── pii.py              # PIIMasker.mask()/unmask() — Presidio + your Redact rules
-│   │   ├── recognizers.py      # GSTIN, IFSC, Indian phone, your SIH Redact patterns
+│   │   ├── pii.py              # PIIMasker.mask()/unmask() — Presidio + the custom recognizers
+│   │   ├── recognizers.py      # GSTIN, IFSC, bank account, Indian phone, names
 │   │   ├── injection.py        # heuristic + optional classifier score
 │   │   ├── auth.py             # password hashing, JWT encode/decode
 │   │   └── audit.py            # write_audit_event()
@@ -118,7 +121,7 @@ TaxLens/
 │   │
 │   └── mcp_server/
 │       ├── __init__.py
-│       └── server.py           # MCP tools (stdio) -> calls the REST API
+│       └── server.py           # MCP tools (stdio or HTTP) -> calls the REST API
 │
 ├── migrations/                 # Alembic — SQLite schema only (Cosmos containers come from infra/)
 │   ├── env.py
@@ -141,18 +144,20 @@ TaxLens/
 │   ├── integration/
 │   │   ├── test_vector_store_contract.py   # same tests for Pinecone / Qdrant / Oracle
 │   │   ├── test_repository_contract.py     # same tests for SQLite / Cosmos (emulator)
-│   │   ├── test_ingest_pipeline.py
-│   │   └── test_api.py
+│   │   └── test_isolation.py               # one client never sees another's documents
 │   └── eval/
-│       └── test_eval_gate.py   # marked @pytest.mark.eval, run only in the eval CI job
+│       └── test_judge_smoke.py # marked @pytest.mark.eval: calls a real LLM, never by default
 │
 ├── eval/
 │   ├── golden_set.jsonl        # ~100 questions with expected answers + sources
 │   ├── subsets.yaml            # which ids form the fast "ci" subset (~40)
 │   ├── thresholds.toml         # gate values
-│   ├── baseline.json           # last accepted results from main
+│   ├── baseline.json           # last accepted results from main (not recorded yet, #29)
 │   ├── evaluators.py           # retrieval, citation, correctness (LLM judge), refusal
 │   ├── run_eval.py             # runs locally or as a LangSmith experiment
+│   ├── experiments.py          # retrieval experiments E1–E4 and E8
+│   ├── benchmark_backends.py   # Pinecone / Qdrant / Oracle
+│   ├── compare_llms.py         # E6
 │   └── check_thresholds.py     # exits non-zero if the gate fails
 │
 ├── data/
@@ -170,7 +175,7 @@ TaxLens/
 │
 ├── infra/
 │   ├── deploy.sh               # az CLI provisioning (week 4)
-│   └── main.bicep              # optional: same thing as IaC
+│   └── *-role.json             # the custom Azure roles deploy.sh creates
 │
 ├── .github/
 │   ├── workflows/

@@ -266,7 +266,7 @@ LangChain integration) is a good candidate for an upstream issue or PR.
 
 ## 9.2 Alternative LLMs
 
-Gemini, Groq-Llama and Ollama-Llama are already wired up from week 1. For the extension, run
+Gemini, Groq gpt-oss and Ollama-Llama are already wired up from week 1. For the extension, run
 **E6** from [Evaluation § 6.4](06-evaluation.md) and publish the quality/latency/cost table.
 The runner is `eval/compare_llms.py` (day 27): the same retrieved chunks for every model, no
 fallback, one judge from a third family. Method, decision rules and results (pending the keys):
@@ -321,7 +321,7 @@ Besides the API's own codes there are `api_unreachable`, `timeout` (180 s), `bad
    To revoke a token early, deactivate the user: every request checks.
 
 3. **The client config.** The client starts the server as a subprocess. Most clients use this JSON
-   shape; adapt it to your Hermes agent's format:
+   shape; Hermes has its own ([example](examples/hermes-taxlens.md)):
 
    ```json
    {
@@ -365,16 +365,37 @@ The server uses the `mcp` SDK **2.x** (locked at 2.3.0). Most examples online ar
 
 ### stdio or streamable HTTP
 
-| | stdio (built) | streamable HTTP (day 29) |
+| | stdio (default) | streamable HTTP (day 29) |
 |---|---|---|
 | Runs as | a subprocess of the client, on the same machine | a service that remote clients connect to |
-| Who can call it | whoever can start the process | anyone who can reach the port |
-| Authentication | none of its own; the service token protects the API | needs a bearer token on the MCP endpoint itself |
+| Who can call it | whoever can start the process | whoever has `MCP_AUTH_TOKEN` |
+| Authentication | none of its own; the service token protects the API | a bearer token on every request, on top of the service token |
 
-Only stdio is available so far. Everyone who reaches the server acts as its service user, so an
-HTTP endpoint without authentication would hand that user's workspace to the network: it isn't
-offered until the endpoint has its own token.
+Everyone who reaches the server acts as its service user, so HTTP has no open mode: without an
+`MCP_AUTH_TOKEN` of at least 32 bytes the server doesn't start, and a request without it gets a
+401 before the MCP code runs. Clients never see the service token.
+
+```powershell
+$env:MCP_TRANSPORT = "streamable-http"
+$env:MCP_AUTH_TOKEN = uv run python -c "import secrets; print(secrets.token_urlsafe(48))"
+uv run python -m taxlens.mcp_server.server     # http://127.0.0.1:8090/mcp (MCP_HOST, MCP_PORT)
+```
+
+Or put both tokens in `.env` and run `docker compose --profile mcp up -d`. Things to know:
+
+- **TLS.** The server speaks plain HTTP, and compose publishes it on localhost only. Before another
+  machine connects, put a TLS proxy in front, or the token crosses the network readable.
+- **Host header.** On a loopback `MCP_HOST` the SDK accepts only localhost `Host` headers (against
+  DNS rebinding). A proxy must forward to it with one, or `MCP_HOST` must be a real address.
+- **One token, one user.** Two teams that may see different workspaces need two servers.
+- It is stateless (no MCP sessions), so it can be restarted or replicated freely.
+
+It is a plain shared secret and not the SDK's OAuth support, which needs an authorization server.
+Clients that only do OAuth can't connect.
+
+A worked example: [TaxLens from a Hermes agent](examples/hermes-taxlens.md).
 
 Tests (`tests/unit/test_mcp_server.py`): every tool goes through a real MCP client session against
 `httpx.MockTransport` (headers, payloads, error mapping), then against the real app in process, and
-once as a stdio subprocess.
+once as a stdio subprocess. Over HTTP: wrong and missing tokens on any path, a full client session,
+and no start without a token.

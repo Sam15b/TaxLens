@@ -1,4 +1,4 @@
-"""Retrieval experiments E1–E4: sweep one retrieval setting at a time and score each variant.
+"""Retrieval experiments E1–E4 and E8: sweep one retrieval setting at a time and score each variant.
 
     uv run python -m eval.experiments E1 E1b              # offline: local hybrid index, no keys
     uv run python -m eval.experiments E2 E3 E4 --alpha 0.3
@@ -11,6 +11,11 @@
 | E2  | ``CHUNK_SIZE`` (overlap = 1/8) | 256 / 512 / 1024          | yes       |
 | E3  | ``CONTEXTUAL_HEADER``          | on / off                  | yes       |
 | E4  | ``RETRIEVAL_K``                | 4 / 8 / 12                | no        |
+| E8  | ``RERANK`` (top 20 → top k)    | none / MiniLM / bge-v2-m3 | no        |
+
+E8 runs its cross-encoders on this machine, one question at a time, so its latency column is real
+for this CPU. The int8 ``bge-reranker-v2-m3`` stands in for the model Pinecone hosts; with a
+``PINECONE_API_KEY`` the hosted one runs too (one request per question of the monthly 500).
 
 Every variant not named keeps the current settings, or ``--alpha`` / ``--k`` when given (run E1
 first, then E2–E4 at the winning alpha).
@@ -45,6 +50,7 @@ from typing import Any
 
 from eval.evaluators import DETERMINISTIC, answer_correctness, hit_at_5, retrieval_mrr
 from eval.run_eval import (
+    CONCURRENCY,
     ROOT,
     Target,
     _corpus_key,
@@ -61,6 +67,8 @@ from taxlens.config import settings
 
 OUT = ROOT / "var" / "experiments"
 ALPHAS = (1.0, 0.7, 0.5, 0.3, 0.0)
+MINILM = "Xenova/ms-marco-MiniLM-L-6-v2"  # 80 MB, English
+BGE_V2_M3 = "BAAI/bge-reranker-v2-m3-int8"  # 570 MB
 RETRIEVAL_CATEGORIES = ("act_section", "act_mapping", "circular", "gst_notification", "multi_hop")
 
 
@@ -72,6 +80,8 @@ class Variant:
     chunk_size: int = 512
     contextual_header: bool = True
     k: int = 8
+    rerank: str = "none"
+    rerank_model: str | None = None  # None: the configured model
 
     @property
     def chunk_overlap(self) -> int:
@@ -90,6 +100,8 @@ class Variant:
             "chunk_overlap": self.chunk_overlap,
             "contextual_header": self.contextual_header,
             "retrieval_k": self.k,
+            "rerank": self.rerank,
+            **({"rerank_local_model": self.rerank_model} if self.rerank_model else {}),
         }
 
 
@@ -107,7 +119,16 @@ def variants(experiment: str, base: Variant) -> list[Variant]:
         ]
     if experiment == "E4":
         return [replace(base, name=f"E4-k{k}", k=k) for k in (4, 8, 12)]
-    raise SystemExit(f"unknown experiment {experiment!r} (E1, E1b, E2, E3, E4)")
+    if experiment == "E8":
+        rows = [
+            replace(base, name="E8-none", rerank="none"),
+            replace(base, name="E8-minilm", rerank="local", rerank_model=MINILM),
+            replace(base, name="E8-bge-v2-m3", rerank="local", rerank_model=BGE_V2_M3),
+        ]
+        if settings.pinecone_api_key:
+            rows.append(replace(base, name="E8-pinecone", rerank="pinecone"))
+        return rows
+    raise SystemExit(f"unknown experiment {experiment!r} (E1, E1b, E2, E3, E4, E8)")
 
 
 @contextmanager
@@ -121,6 +142,37 @@ def overrides(**values: Any) -> Iterator[None]:
     finally:
         for k, v in old.items():
             setattr(settings, k, v)
+
+
+@contextmanager
+def failures_are_fatal() -> Iterator[None]:
+    """The app answers with the search order when its reranker fails. In an experiment that would
+    score the search order under the reranker's name, so any failure stops the run."""
+    from taxlens.agent.nodes import qa
+
+    original, errors = qa.get_reranker, []
+
+    def get_reranker() -> Any:
+        reranker = original()
+        if reranker is None:
+            return None
+
+        def recording(question: str, texts: Any) -> list[float]:
+            try:
+                return reranker(question, texts)
+            except Exception as exc:
+                errors.append(exc)
+                raise
+
+        return recording
+
+    qa.get_reranker = get_reranker
+    try:
+        yield
+    finally:
+        qa.get_reranker = original
+    if errors:
+        raise SystemExit(f"the reranker failed on {len(errors)} questions: {errors[0]!r}")
 
 
 def hit_at_k(outputs: dict[str, Any], reference_outputs: dict[str, Any]) -> dict[str, Any]:
@@ -200,14 +252,15 @@ def run_variant(
     original_store = qa.get_store
     qa.get_store = lambda: store
     try:
-        with overrides(**variant.settings()):
+        with overrides(**variant.settings()), failures_are_fatal():
             if langsmith:
                 meta = {"golden_version": GOLDEN_VERSION, **asdict(variant)}
                 results, info = run_langsmith(
                     subset, target, evaluators, experiment=variant.name, metadata=meta
                 )
             else:
-                results, info = run(items, target, evaluators), {}
+                # one at a time without LLM calls, so the latencies don't include each other
+                results, info = run(items, target, evaluators, CONCURRENCY if full else 1), {}
     finally:
         qa.get_store = original_store
     return {
@@ -225,12 +278,17 @@ def table(rows: list[dict[str, Any]]) -> str:
     if any("citation_precision" in r["summary"]["metrics"] for r in rows):
         metrics.append("citation_precision")
     cats = [c for c in RETRIEVAL_CATEGORIES if any(c in r["summary"]["by_category"] for r in rows)]
+    timed = any(r["variant"]["rerank"] != "none" for r in rows)
     head = ["variant", *metrics, *(f"hit@5 {c}" for c in cats)]
+    if timed:
+        head += ["p50 ms", "p95 ms"]
     lines = ["| " + " | ".join(head) + " |", "|---|" + "---:|" * (len(head) - 1)]
     for r in rows:
         s = r["summary"]
         cells = [fmt(s["metrics"].get(m)) for m in metrics]
         cells += [fmt(s["by_category"].get(c, {}).get("hit@5")) for c in cats]
+        if timed:
+            cells += [str(s["latency_p50_ms"]), str(s["latency_p95_ms"])]
         name = r["variant"]["name"]
         if r.get("url"):
             name = f"[{name}]({r['url']})"
@@ -239,8 +297,8 @@ def table(rows: list[dict[str, Any]]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="Run retrieval experiments E1–E4.")
-    p.add_argument("experiments", nargs="+", help="E1, E1b, E2, E3, E4")
+    p = argparse.ArgumentParser(description="Run retrieval experiments E1–E4 and E8.")
+    p.add_argument("experiments", nargs="+", help="E1, E1b, E2, E3, E4, E8")
     p.add_argument("--subset", default="all", help="all, or a subset in eval/subsets.yaml")
     p.add_argument("--backend", choices=["local", "pinecone"], default="local")
     p.add_argument("--raw", type=Path, default=ROOT / "data" / "raw")
@@ -266,7 +324,10 @@ def main(argv: list[str] | None = None) -> int:
     for experiment in a.experiments:
         rows = []
         stores: dict[str, Any] = {}
-        for v in variants(experiment, base):
+        planned = variants(experiment, base)
+        if experiment == "E8":  # untimed: encodes each question once, which every variant reuses
+            planned.insert(0, replace(planned[0], name="warm-up"))
+        for v in planned:
             if v.corpus not in stores:
                 stores.clear()  # one corpus in memory at a time
                 if a.backend == "local":
@@ -287,6 +348,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
             print(f"  {v.name}: {rows[-1]['summary']['metrics']}", file=sys.stderr)
+        rows = [r for r in rows if r["variant"]["name"] != "warm-up"]
         report = {
             "experiment": experiment,
             "backend": a.backend,
