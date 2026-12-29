@@ -1,4 +1,4 @@
-# E6 — Gemini vs Groq-Llama vs Ollama-Llama
+# E6 — Gemini vs Groq gpt-oss vs Ollama-Llama
 
 Three answer models on the same questions, the same retrieved chunks and the same judge.
 
@@ -11,8 +11,8 @@ Three answer models on the same questions, the same retrieved chunks and the sam
 
 | Candidate | Role in TaxLens today | Where it runs | What leaves the machine |
 |---|---|---|---|
-| `gemini:gemini-2.5-flash` | answer model (`LLM_MODEL`) | Gemini API, free tier | the masked question and the retrieved chunks |
-| `groq:llama-3.3-70b-versatile` | fallback (`LLM_FALLBACK_MODEL`) | Groq, free tier | the same |
+| `gemini:gemini-3.5-flash-lite` | answer model (`LLM_MODEL`) | Gemini API, free tier | the masked question and the retrieved chunks |
+| `groq:openai/gpt-oss-120b` | fallback (`LLM_FALLBACK_MODEL`) | Groq, free tier | the same |
 | `ollama:llama3.1:8b` | none yet | your machine (`docker compose --profile local-llm`) | nothing |
 
 ## How it's run
@@ -36,9 +36,9 @@ as the CI gate. What it holds equal:
   Qdrant's in-process mode on the CI corpus (the cached BGE vectors, no Pinecone key).
 - **No fallback.** `LLM_FALLBACK_PROVIDER` is switched off for the run. Otherwise a rate-limited
   Gemini call would be answered by Groq and counted as Gemini's.
-- **One judge for all.** `groq:openai/gpt-oss-120b` scores answer correctness for every
-  candidate. It is neither a Gemini nor a Llama model: judges tend to prefer answers from their
-  own family, and the app's usual judge, Groq's Llama 3.3 70B, is one of the candidates. The
+- **One judge for all.** `groq:qwen/qwen3.8-27b` scores answer correctness for every
+  candidate. It is not a Gemini, gpt-oss or Llama model: judges tend to prefer answers from their
+  own family, and the app's usual judge, Groq's gpt-oss 120B, is one of the candidates. The
   runner refuses a candidate as its own judge. Check that the model is still on Groq's list before
   a run, or pass another with `--judge`.
 - **The same settings.** Temperature 0 for every provider, `k = 8`, the same prompts
@@ -56,8 +56,8 @@ calculations, multi-hop and out-of-scope questions.
 
 | Model | answer correctness | citation validity | citation precision | must-include | refusal accuracy | calc exact | p50 s | p95 s | tokens / question |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| gemini:gemini-2.5-flash | pending | | | | | | | | |
-| groq:llama-3.3-70b-versatile | pending | | | | | | | | |
+| gemini:gemini-3.5-flash-lite | pending | | | | | | | | |
+| groq:openai/gpt-oss-120b | pending | | | | | | | | |
 | ollama:llama3.1:8b | pending | | | | | | | | |
 
 ## Recommendation
@@ -66,11 +66,11 @@ calculations, multi-hop and out-of-scope questions.
 
 - **Default model:** the candidate with the highest answer correctness among those that clear the
   gate's citation validity floor (0.98). Two candidates within 0.03 of each other, the gate's
-  tolerance, count as a tie, and the tie goes to the lower p95 latency. Until the run, Gemini 2.5
-  Flash stays the default.
+  tolerance, count as a tie, and the tie goes to the lower p95 latency. Until the run, Gemini 3.5
+  Flash-Lite stays the default.
 - **Fallback:** the best cloud model from a *different provider* than the default. The fallback
   exists for 429s and outages, which hit a whole provider at once, so a second model from the same
-  provider doesn't help. Until the run, Groq's Llama 3.3 70B stays the fallback.
+  provider doesn't help. Until the run, Groq's gpt-oss 120B stays the fallback.
 - **Local, for privacy:** Ollama whenever a document must not leave the machine. Free tiers of the
   cloud providers may retain prompts (docs/07-security-compliance.md), and masking
   removes identifiers but not the substance of a client's affairs. The run shows what that costs:

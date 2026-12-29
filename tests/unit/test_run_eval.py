@@ -241,3 +241,28 @@ def test_local_index_is_built_once_then_cached(
     run_eval.build_local_index(raw, cache)
     assert len(calls) == 2  # a changed PDF invalidates the cache
     assert not cache.with_suffix(".db").exists()
+
+
+def test_with_retry_sees_a_rate_limit_behind_our_own_error() -> None:
+    calls: list[int] = []
+
+    def wrapped() -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("unavailable right now") from RuntimeError("429 quota")
+        return "ok"
+
+    assert run_eval.with_retry(wrapped, sleep=lambda _: None) == "ok"
+
+
+def test_a_failing_judge_is_an_error_not_a_crash() -> None:
+    def answer_correctness(outputs: dict[str, Any], ref: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("judge down")
+
+    def target(_: Any) -> dict[str, Any]:
+        return {"answer": "x", "route": "qa", "citations": [], "hits": []}
+
+    result = run_eval.score_item(item("q001"), target, [answer_correctness, refusal_correct])
+    assert "judge down" in result["error"]  # counts towards the gate's max_error_rate
+    assert result["scores"]["answer_correctness"] is None
+    assert result["scores"]["refusal_accuracy"] is not None  # the others still score

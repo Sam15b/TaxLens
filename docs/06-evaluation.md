@@ -236,7 +236,8 @@ Flakiness controls:
   until `describe_index_stats()` shows all vectors, and deletes the namespace at the end
   (`if: always()`), so parallel PRs never see each other's data
 - deterministic metrics carry most of the gate; the judge gets a 0.05 regression tolerance
-- `max_concurrency=2` so free-tier rate limits don't turn into errors that count as failures
+- `max_concurrency=2`, and calls spaced to 14 a minute for Gemini and 8 for Groq (`--gemini-rpm`,
+  `--groq-rpm`), so free-tier rate limits don't turn into errors that count as failures
 - when `main` gets better, a manual workflow updates `baseline.json` (so the baseline can't drift silently)
 
 The full 100-question set plus a LangSmith experiment runs **nightly** (`nightly-eval.yml`). The CI

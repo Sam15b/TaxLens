@@ -2,9 +2,9 @@
 
     docker compose --profile local-llm up -d ollama            # the local model, first
     docker compose exec ollama ollama pull llama3.1:8b
-    uv run python -m eval.compare_llms                         # Gemini, Groq-Llama, Ollama-Llama
+    uv run python -m eval.compare_llms                         # Gemini, Groq gpt-oss, Ollama-Llama
     uv run python -m eval.compare_llms --local                 # retrieval without Pinecone
-    uv run python -m eval.compare_llms --models groq:llama-3.3-70b-versatile ollama:llama3.1:8b
+    uv run python -m eval.compare_llms --models groq:openai/gpt-oss-120b ollama:llama3.1:8b
     uv run python -m eval.compare_llms --render eval/benchmarks/llms.json
 
 Every candidate (``provider:model``) answers the subset through the whole answer graph: router,
@@ -49,13 +49,13 @@ from taxlens.storage.models import PUBLIC_WORKSPACE_ID
 
 OUT = ROOT / "eval" / "benchmarks" / "llms.json"
 CANDIDATES = (
-    "gemini:gemini-2.5-flash",  # the app's default answer model
-    "groq:llama-3.3-70b-versatile",  # the app's fallback
+    "gemini:gemini-3.5-flash-lite",  # the app's default answer model
+    "groq:openai/gpt-oss-120b",  # the app's fallback
     "ollama:llama3.1:8b",  # local: nothing leaves the machine
 )
-# Neither Gemini nor Llama, so no candidate is judged by its own family. Free on Groq; check it
+# Not Gemini, gpt-oss or Llama, so no candidate is judged by its own family. Free on Groq; check it
 # is still on Groq's model list before a run.
-JUDGE = "groq:openai/gpt-oss-120b"
+JUDGE = "groq:qwen/qwen3.8-27b"
 PROVIDERS = ("gemini", "groq", "ollama")
 METRICS = (
     "answer_correctness",

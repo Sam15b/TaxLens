@@ -18,9 +18,12 @@ Modes:
   Every example is a trace against the free Developer plan's monthly allowance: use
   ``--subset ci`` for experiments and leave full runs to the nightly job.
 
-Free tiers: two questions run at a time, and calls that hit a rate limit (429) are retried with
-exponential backoff. Output: per-item results plus a summary (mean per metric, per category,
-latency p50/p95, total tokens), written as JSON and printed as a markdown table.
+Free tiers: two questions run at a time, calls are spaced out to stay under each provider's
+requests per minute (``--gemini-rpm``, ``--groq-rpm``; the wait counts in the latency), and calls
+that still hit a rate limit (429) are retried with exponential backoff.
+
+Output: per-item results plus a summary (mean per metric, per category, latency p50/p95, total
+tokens), written as JSON and printed as a markdown table.
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import UTC, date, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +64,8 @@ LOCAL_INDEX = ROOT / "var" / "local-index.json"
 CONCURRENCY = 2
 MAX_RETRIES = 4
 BACKOFF_SECONDS = 2.0
+GEMINI_RPM = 14  # under the free plans' limits (December 2026: about 15, and 10 for gpt-oss)
+GROQ_RPM = 8
 _RATE_LIMITED = re.compile(r"429|rate.?limit|resource.?exhausted|quota|too many requests", re.I)
 
 Target = Callable[[GoldenItem], dict[str, Any]]
@@ -94,7 +100,9 @@ def with_retry(
         try:
             return fn()
         except Exception as exc:
-            if attempt == retries or not _RATE_LIMITED.search(f"{type(exc).__name__} {exc}"):
+            # ProviderCallError hides the provider's own message, which stays on __cause__.
+            seen = " ".join(f"{type(e).__name__} {e}" for e in (exc, exc.__cause__) if e)
+            if attempt == retries or not _RATE_LIMITED.search(seen):
                 raise
             sleep(BACKOFF_SECONDS * 2**attempt)
     raise AssertionError("unreachable")  # pragma: no cover
@@ -239,12 +247,14 @@ def score_item(
     latency_ms = round((time.perf_counter() - started) * 1000)
     scores: dict[str, Any] = {}
     comments: dict[str, str] = {}
+    failed = error is not None
     for fn in evaluators:
-        result: dict[str, Any] = (
-            fn(outputs, ref)
-            if error is None
-            else {"key": KEYS.get(fn.__name__, fn.__name__), "score": None}
-        )
+        result: dict[str, Any] = {"key": KEYS.get(fn.__name__, fn.__name__), "score": None}
+        if not failed:
+            try:
+                result = with_retry(partial(fn, outputs, ref))
+            except Exception as exc:  # the judge is down: an errored question, not a lost run
+                error = f"{result['key']}: {exc!r}"
         scores[result["key"]] = result["score"]
         if result.get("comment"):
             comments[result["key"]] = result["comment"]
@@ -388,6 +398,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--raw", type=Path, default=ROOT / "data" / "raw", help="PDFs for --local-index")
     p.add_argument("--no-judge", action="store_true", help="skip the LLM judge")
     p.add_argument("--concurrency", type=int, default=CONCURRENCY)
+    p.add_argument("--gemini-rpm", type=int, default=GEMINI_RPM, help="0 = no limit")
+    p.add_argument("--groq-rpm", type=int, default=GROQ_RPM, help="0 = no limit")
     p.add_argument("--langsmith", action="store_true", help="run as a LangSmith experiment")
     p.add_argument("--experiment", default="baseline", help="LangSmith experiment name prefix")
     a = p.parse_args(argv)
@@ -402,6 +414,9 @@ def main(argv: list[str] | None = None) -> int:
         target: Target = retrieval_target
         evaluators: list[Callable[..., dict[str, Any]]] = [hit_at_5, retrieval_mrr]
     else:
+        from taxlens.llm.providers import limit_rate
+
+        limit_rate({"gemini": a.gemini_rpm, "groq": a.groq_rpm})
         target = graph_target
         evaluators = [*DETERMINISTIC, *([] if a.no_judge else [answer_correctness])]
 
