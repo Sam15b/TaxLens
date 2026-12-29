@@ -51,7 +51,7 @@ jobs:
       PINECONE_INDEX: taxlens-ci
       PINECONE_NAMESPACE_PREFIX: bench-${{ github.run_id }}-${{ github.run_attempt }}-
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
