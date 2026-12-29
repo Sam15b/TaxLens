@@ -92,7 +92,7 @@ jobs:
               uv run python -m eval.benchmark_backends --render eval/benchmarks/backends.json
             } >> "$GITHUB_STEP_SUMMARY"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: benchmark-backends
