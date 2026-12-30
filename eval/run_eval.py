@@ -46,6 +46,8 @@ from typing import Any
 
 import yaml
 
+from eval import claude_code
+from eval import evaluators as evaluator_module
 from eval.evaluators import (
     DETERMINISTIC,
     KEYS,
@@ -397,13 +399,26 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--retrieval-only", action="store_true", help="retrieval metrics, no LLM")
     p.add_argument("--local-index", action="store_true", help="in-memory dense index, no Pinecone")
     p.add_argument("--raw", type=Path, default=ROOT / "data" / "raw", help="PDFs for --local-index")
-    p.add_argument("--no-judge", action="store_true", help="skip the LLM judge")
+    judge = p.add_mutually_exclusive_group()
+    judge.add_argument("--no-judge", action="store_true", help="skip the LLM judge")
+    judge.add_argument(
+        "--claude-judge",
+        nargs="?",
+        const=claude_code.DEFAULT_MODEL,
+        metavar="MODEL",
+        help="judge with Claude Code on your own Claude plan (default %(const)s)",
+    )
     p.add_argument("--concurrency", type=int, default=CONCURRENCY)
     p.add_argument("--gemini-rpm", type=int, default=GEMINI_RPM, help="0 = no limit")
     p.add_argument("--groq-rpm", type=int, default=GROQ_RPM, help="0 = no limit")
     p.add_argument("--langsmith", action="store_true", help="run as a LangSmith experiment")
     p.add_argument("--experiment", default="baseline", help="LangSmith experiment name prefix")
     a = p.parse_args(argv)
+
+    judge_model = a.claude_judge or settings.judge_model
+    if a.claude_judge:
+        claude = claude_code.ClaudeCodeJudge(a.claude_judge)
+        evaluator_module.get_judge = lambda: claude
 
     items = load_subset(a.subset)
     if a.local_index:
@@ -429,7 +444,7 @@ def main(argv: list[str] | None = None) -> int:
         if a.local_index
         else f"pinecone {settings.pinecone_index}",
         "model": None if a.retrieval_only else settings.llm_model,
-        "judge": None if (a.retrieval_only or a.no_judge) else settings.judge_model,
+        "judge": None if (a.retrieval_only or a.no_judge) else judge_model,
         "embedding": settings.embedding_model,
         "hybrid_alpha": None if a.local_index else settings.hybrid_alpha,
         "k": settings.retrieval_k,

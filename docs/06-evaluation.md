@@ -74,7 +74,8 @@ Score 0 if wrong, contradicting, or not answering.
 Return JSON: {"score": 0|0.5|1, "reason": "<one sentence>"}
 ```
 
-The judge uses a **different model** from the answer model (`JUDGE_PROVIDER`), always at temperature 0.
+The judge uses a **different model** from the answer model (`JUDGE_PROVIDER`), always at temperature 0
+(except `--claude-judge`, § 6.3: Claude Code has no temperature setting).
 
 ## 6.3 Running evals
 
@@ -83,6 +84,7 @@ The local runner is built (day 10):
 ```powershell
 uv run python -m eval.validate_golden                          # 100 rows, 7 categories
 uv run python -m eval.run_eval --subset ci                     # graph + Pinecone + LLM judge
+uv run python -m eval.run_eval --subset ci --claude-judge      # judge on your own Claude plan
 uv run python -m eval.run_eval --subset all --out eval/results.json
 uv run python -m eval.run_eval --local-index --retrieval-only  # offline: no keys needed
 
@@ -90,6 +92,12 @@ uv run python -m eval.run_eval --local-index --retrieval-only  # offline: no key
 uv run python -m scripts.upload_golden_to_langsmith            # taxlens-golden-all / -ci
 uv run python -m eval.run_eval --subset ci --langsmith --experiment k8-alpha05
 ```
+
+`--claude-judge [MODEL]` replaces the judge with Claude Code (`eval/claude_code.py`), signed in with
+your own Claude plan: no API key, and no 100-requests-a-day limit like Groq's. It counts against
+your plan's usage limits, about 37 short requests for the CI subset. It is for local runs only: CI
+keeps `JUDGE_PROVIDER`, and the app never uses it. Judges differ in strictness, so compare
+`answer_correctness` only between runs with the same judge (`meta.judge` in the results).
 
 `--local-index` searches an in-memory **dense-only** index built from `data/raw` (cached in
 `var/`), and `--retrieval-only` scores retrieval without calling an LLM. Together they give a
