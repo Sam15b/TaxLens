@@ -140,6 +140,28 @@ def test_full_run_with_fakes(
     assert report["items"][0]["route"] == "qa" and report["meta"]["judge"] is None
 
 
+def test_claude_judge_scores_the_answers(
+    monkeypatch: pytest.MonkeyPatch, store: FakeVectorStore, tmp_path: Path
+) -> None:
+    class FakeClaude:
+        def __init__(self, model: str) -> None:
+            self.model = model
+
+        def invoke(self, prompt: str) -> str:
+            assert "10% on professional fees" in prompt
+            return '{"score": 0.5, "reason": "no threshold"}'
+
+    wire_qa(monkeypatch, store, ScriptedChatModel("TDS is 10% on professional fees [S1]."))
+    monkeypatch.setattr(run_eval, "load_subset", lambda _: [item("q001")])
+    monkeypatch.setattr(run_eval.evaluator_module, "get_judge", None)  # restored after the test
+    monkeypatch.setattr(run_eval.claude_code, "ClaudeCodeJudge", FakeClaude)
+    out = tmp_path / "r.json"
+    assert run_eval.main(["--claude-judge", "--out", str(out), "--concurrency", "1"]) == 0
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report["summary"]["metrics"]["answer_correctness"] == 0.5
+    assert report["meta"]["judge"] == "claude-sonnet-5-6"
+
+
 class FakeExperiment(list[dict[str, Any]]):
     experiment_name = "k8-alpha05-1a2b"
     url = "https://smith.langchain.com/o/x/datasets/y/compare?selectedSessions=z"
