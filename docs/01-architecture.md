@@ -9,10 +9,10 @@ flowchart LR
   mcp -->|HTTPS + service JWT| api
 
   api --> guard[Input guard<br/>PII mask + injection check]
-  guard --> graph[LangGraph router]
-  graph --> qa[Q&A path]
-  graph --> review[Review path]
-  graph --> calc[Tax calculator tool]
+  guard --> router[LangGraph router]
+  router --> qa[Q&A path]
+  router --> review[Review path]
+  router --> calc[Tax calculator tool]
 
   qa --> store[(Pinecone<br/>hybrid index<br/>namespace per workspace)]
   review --> store
