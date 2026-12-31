@@ -1,49 +1,171 @@
-# TaxLens
+<h1 align="center">
+  <a href="#try-it">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/hero-still.webp">
+      <img src="docs/assets/hero.webp" width="100%" alt="TaxLens: answers on Indian tax law, tied to the page they came from. In the animation, a question has its PAN masked, a magnifying glass finds the words 'five crore rupees' in Notification 10/2023, and red tape ties the answer's citation to them.">
+    </picture>
+  </a>
+</h1>
 
-[![CI](https://github.com/Sam15b/TaxLens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Sam15b/TaxLens/actions/workflows/ci.yml)
-![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+<p align="center">
+  <b>Ask about Indian income tax or GST. TaxLens masks your personal data, finds the law, and shows you
+  the exact page behind the answer.</b>
+</p>
 
-**Ask a question about Indian tax law and get an answer you can check: every paragraph cites the
-section, circular or notification it came from, and personal data is masked before any AI model sees
-it.**
+<p align="center">
+  <a href="#try-it">Try it</a> ·
+  <a href="#run-it-yourself">Run it yourself</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#results">Results</a> ·
+  <a href="#use-it-from-an-ai-agent-mcp">Use it from an AI agent</a> ·
+  <a href="#documentation">Docs</a>
+</p>
 
-```text
-POST /ask  {"question": "What is the TDS rate on fees for professional services?"}
+<p align="center">
+  <a href="https://github.com/Sam15b/TaxLens/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Sam15b/TaxLens/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-blue.svg">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green.svg"></a>
+  <a href="https://github.com/astral-sh/ruff"><img alt="Ruff" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json"></a>
+</p>
 
-{ "answer": "Tax is deducted at 10% on fees for professional services [S1].",
-  "found": true,
-  "citations": [{ "ref": "S1", "title": "Income-tax Act, 1961, s. 194J", "page": ..., "source_url": ... }],
-  "disclaimer": "Informational only. Not legal or tax advice." }
+## Try it
+
+Pick a question to open what TaxLens really replied (recorded on 31 December 2026 with Gemini 3.5
+Flash-Lite, on free plans).
+
+<details open>
+<summary><b>"My PAN is ABCPE1234F and my company's GST turnover is Rs 7 crore. Do we have to generate e-invoices now?"</b></summary>
+
+> Under Notification No. 13/2020–Central Tax issued under rule 48(4) of the Central Goods and Services
+> Tax Rules, 2017, as amended by Notification No. 10/2023–Central Tax with effect from 1 August 2023,
+> registered persons whose aggregate turnover in a financial year exceeds Rs 5 crore are required to
+> prepare e-invoices in respect of supplies of goods or services or both to a registered person
+> **[S2][S3]**. Since your company's GST turnover is Rs 7 crore, which exceeds the Rs 5 crore threshold,
+> you are required to generate e-invoices **[S3]**.
+
+| Source | Open the page it cites |
+|---|---|
+| S2 | [Notification No. 13/2020-Central Tax, page 1](https://gstcouncil.gov.in/sites/default/files/2024-05/notfctn-13-central-tax-english-2020.pdf) |
+| S3 | [Notification No. 10/2023-Central Tax, page 1](https://gstcouncil.gov.in/sites/default/files/2024-05/10ct_eng.pdf) |
+
+</details>
+
+<details>
+<summary><b>"I am salaried and earn 14 lakh a year. How much income tax under the new regime for 2025-26?"</b></summary>
+
+> Estimated income tax for FY 2025-26 under the new regime: **₹81,900** (including 4% cess).
+
+| Step | Amount |
+|---|---:|
+| Gross income | ₹14,00,000 |
+| Standard deduction | ₹75,000 |
+| Taxable income | ₹13,25,000 |
+| ₹4,00,000 to ₹8,00,000 at 5% | ₹20,000 |
+| ₹8,00,000 to ₹12,00,000 at 10% | ₹40,000 |
+| ₹12,00,000 to ₹13,25,000 at 15% | ₹18,750 |
+| Health and education cess | ₹3,150 |
+| **Total** | **₹81,900** |
+
+The LLM only reads the numbers out of the question. Tested Python code does the arithmetic.
+
+</details>
+
+<details>
+<summary><b>"Write me a poem about the sea"</b></summary>
+
+> I can only help with Indian tax law: the Income-tax Acts, CBDT circulars, GST law and notifications,
+> and income-tax computations. Please ask a question about those.
+
+</details>
+
+<details>
+<summary><b>Mask personal data: "My PAN is ABCPE1234F and my phone is 9876543210"</b></summary>
+
+> My PAN is `<IN_PAN_1>` and my phone is `<PHONE_NUMBER_1>`
+
+This is `POST /redact`. The same masking runs on every question before the LLM sees it.
+
+</details>
+
+Answers are informational only, not legal or tax advice.
+
+## Run it yourself
+
+You need Python 3.12, [uv](https://docs.astral.sh/uv/), and free keys from
+[Google AI Studio](https://aistudio.google.com/apikey), [Groq](https://console.groq.com/keys) and
+[Pinecone](https://app.pinecone.io).
+
+**1. Get the code and add your keys**
+
+```powershell
+git clone https://github.com/Sam15b/TaxLens.git
+cd TaxLens
+uv sync
+Copy-Item .env.example .env     # macOS/Linux: cp .env.example .env
 ```
 
-(The shape of a response, shortened; not a recorded run.)
+In `.env`, fill in `GOOGLE_API_KEY`, `GROQ_API_KEY` and `PINECONE_API_KEY`, and change `JWT_SECRET` to any
+random text of 32 characters or more.
 
-> **Status: v1.0.0, feature complete and not deployed.** Everything below is built and tested. The
-> live deployment, the LLM scores and a demo video wait for the API keys and an Azure subscription
-> ([#29](https://github.com/Sam15b/TaxLens/issues/29)). Every number here comes from a recorded run;
-> what hasn't been measured says so. [Limitations](docs/limitations.md) ·
-> [Changelog](CHANGELOG.md)
+**2. Load the law** (once; indexing took about 17 minutes on a Ryzen 5 laptop)
 
-## Why it's interesting
+```powershell
+uv run alembic upgrade head
+uv run python -m scripts.init_pinecone
+uv run python -m scripts.download_sources --subset ci --dest data/eval_corpus
+uv run python -m scripts.seed_index data/eval_corpus
+```
 
-- **Citations are enforced, not requested.** Each `[S1]` is checked against the retrieved sources. If
-  the check fails twice, the answer is "not found", never an unsupported claim.
-- **Every PR is scored.** 41 golden questions run on a PR, and a drop below a floor or against the
-  baseline is flagged in a comment. One setting makes it block the image and the deploy
-  ([does it catch a regression?](#quality-gate)).
-- **Privacy first.** PAN, Aadhaar, GSTIN, phone numbers, bank details and names are masked before the
-  LLM, the search index and the traces. A CI test fails if any of it reaches a trace.
-- **One contract, three vector databases.** Pinecone, Qdrant and Oracle implement the same interface
-  and the same contract tests ([benchmark](#vector-backends)).
-- **Multi-tenant.** Each client has its own Pinecone namespace, checked membership on every request,
-  and an append-only audit log.
-- **The LLM never does arithmetic.** It extracts the inputs; tested Python computes the tax.
-- **Usable by AI agents** through an [MCP server](#use-it-from-an-ai-agent-mcp) that has no more
-  rights than any other API user.
+**3. Create your login and start**
 
-## Architecture
+```powershell
+uv run python -m scripts.create_user --email you@example.com --admin
+uv run uvicorn taxlens.main:app
+```
+
+**4. Ask.** Open <http://localhost:8000/docs>, click **Authorize**, log in, and send a question to
+`POST /ask`.
+
+<details>
+<summary><b>Ask from a terminal instead</b></summary>
+
+```bash
+TOKEN=$(curl -s localhost:8000/auth/token -d username=you@example.com -d password=YOUR_PASSWORD \
+  | python -c "import json,sys; print(json.load(sys.stdin)['access_token'])")
+
+curl -s localhost:8000/ask -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"question": "What e-invoicing threshold applies from 1 August 2023?"}'
+```
+
+</details>
+
+<details>
+<summary><b>Run the whole stack in Docker</b> (adds PDF upload and review, and traces)</summary>
+
+Do steps 1 and 2 above first, so there is something to search. Then:
+
+```powershell
+docker compose up -d --build              # API on :8000/docs, Phoenix traces on :6006
+docker compose exec api python -m scripts.create_user --email you@example.com --admin
+.\scripts\smoke.ps1                       # or scripts/smoke.sh: user -> /ask -> /ingest -> /review
+```
+
+</details>
+
+<details>
+<summary><b>Develop and test</b></summary>
+
+```powershell
+uv run pytest                             # unit + contract tests, no keys needed
+uv run ruff check .; uv run mypy taxlens
+docker compose up -d azurite phoenix      # local Blob + Queue and tracing
+```
+
+</details>
+
+Everything else, including the full 17-document corpus: [local setup](docs/03-local-setup.md).
+
+## How it works
 
 ```mermaid
 flowchart LR
@@ -96,31 +218,24 @@ separate job, so a 1,000-page Act never blocks the API.
 | Evals / tracing | Golden set + LangSmith, Arize Phoenix |
 | CI/CD | GitHub Actions: lint → test → eval gate → image → deploy → smoke test |
 
-## Quick start
+### What makes it different
 
-The whole stack (API, indexing worker, Azurite for Blob + Queue, Phoenix for traces) in Docker:
+- **Citations are enforced, not requested.** Each `[S1]` is checked against the retrieved sources. If
+  the check fails twice, the answer is "not found", never an unsupported claim.
+- **Privacy first.** PAN, Aadhaar, GSTIN, phone numbers, bank details and names are masked before the
+  LLM, the search index and the traces. A CI test fails if any of it reaches a trace.
+- **Every PR is scored.** 41 golden questions run on a PR, and a drop below a floor or against the
+  baseline is flagged in a comment. One setting makes it block the image and the deploy
+  ([does it catch a regression?](#quality-gate)).
+- **One contract, three vector databases.** Pinecone, Qdrant and Oracle implement the same interface
+  and the same contract tests ([benchmark](#vector-backends)).
+- **Multi-tenant.** Each client has its own Pinecone namespace, checked membership on every request,
+  and an append-only audit log.
 
-```powershell
-# prerequisites: Docker Desktop
-git clone https://github.com/Sam15b/TaxLens.git; cd TaxLens
-Copy-Item .env.example .env               # fill in the free-tier keys: GOOGLE_API_KEY / GROQ_API_KEY,
-                                          # PINECONE_API_KEY (it starts without them, but can't answer)
-docker compose up -d --build              # API on http://localhost:8000/docs, Phoenix on :6006
-docker compose exec api python -m scripts.create_user --email you@example.com --admin
-.\scripts\smoke.ps1                      # or scripts/smoke.sh: user -> /ask -> /ingest -> /review
-```
-
-For development, with Python 3.12 and [uv](https://docs.astral.sh/uv/):
-
-```powershell
-uv sync                                   # .venv with exact versions from uv.lock
-# or: py -3.12 -m venv .venv; .venv\Scripts\activate; python -m pip install -r requirements-dev.txt
-uv run pytest                             # unit + contract tests (SQLite and a Cosmos fake)
-docker compose up -d azurite phoenix      # just the emulators, then:
-uv run alembic upgrade head; uv run uvicorn taxlens.main:app --reload
-```
-
-Full setup, including downloading and indexing the corpus: [docs/03-local-setup.md](docs/03-local-setup.md).
+> **Status: v1.0.0, feature complete, runs locally, not deployed.** The Azure deployment is built but
+> has not run for real ([#29](https://github.com/Sam15b/TaxLens/issues/29)). Every number here comes
+> from a recorded run; what hasn't been measured says so.
+> [Limitations](docs/limitations.md) · [Changelog](CHANGELOG.md)
 
 ## Use it from an AI agent (MCP)
 
@@ -146,13 +261,17 @@ default a miss is a warning, because free LLM tiers run out of daily requests mi
 
 | metric | floor | max drop | measured |
 |---|---:|---:|---:|
-| hit@5 (a right source in the top 5) | 0.85 | 0.03 | 0.909 (offline, CI subset) |
-| citation precision | 0.85 | 0.03 | pending |
-| citation validity | 0.98 | 0.03 | pending |
-| must-include rate | 0.75 | 0.03 | pending |
-| answer correctness (LLM judge) | 0.70 | 0.05 | pending |
-| refusal accuracy | 0.85 | 0.03 | pending |
-| calculator exact match | 1.00 | 0.03 | pending |
+| hit@5 (a right source in the top 5) | 0.85 | 0.03 | 0.909 |
+| citation precision (cited sources that are right) | 0.85 | 0.03 | 0.929 |
+| citation validity (every `[S1]` exists) | 0.98 | 0.03 | 1.000 |
+| must-include rate (key facts present) | 0.75 | 0.03 | 0.838 |
+| answer correctness (LLM judge) | 0.70 | 0.05 | 0.784 |
+| refusal accuracy | 0.85 | 0.03 | 0.878 |
+| calculator exact match | 1.00 | 0.03 | 1.000 |
+
+One full local run on 2026-12-30: 41 questions, no errors, 11 documents in Pinecone. Gemini 3.5
+Flash-Lite answered and Claude Sonnet 5.6 judged. CI uses a different judge, so its correctness
+score can differ ([how it is measured](docs/06-evaluation.md)).
 
 **Does it catch a regression?** Retrieving one chunk instead of eight (`RETRIEVAL_K=1`) is a
 one-character change that breaks no unit test. Scored by the same gate script, offline (2026-12-12,
@@ -163,9 +282,8 @@ the CI corpus of 1,600 chunks on an in-memory index that ranks like the Pinecone
 | `k = 8` (default) | 0.909 | ✅ passed |
 | `k = 1` | 0.576 | ❌ `0.576 < floor 0.85; dropped 0.333 vs baseline 0.909 (max 0.03)` |
 
-The pending rows need a real LLM. Until the keys exist, CI skips the `eval` job with a notice, and with
-it the deploy ([how it is measured](docs/06-evaluation.md),
-[live proof, step by step](docs/runbook.md#54-proving-the-gate-once-when-the-keys-exist)).
+To see the gate stop a real deploy, follow the
+[step-by-step proof](docs/runbook.md#54-proving-the-gate-once-when-the-keys-exist).
 
 ### Reranking (E8)
 
@@ -194,7 +312,7 @@ The same 1,600 chunks, vectors and questions on real servers in CI
 <!-- end rendered -->
 
 Qdrant and Oracle tie on retrieval here (29 and 28 of 33 questions with a right source in the top 5).
-The Pinecone row and the answer columns wait for the keys.
+The Pinecone row and the answer columns have not been run yet.
 
 ### Experiments still to run
 

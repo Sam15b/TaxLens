@@ -1,0 +1,397 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>TaxLens hero scene</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #e2a336; overflow: hidden; }
+  canvas { display: block; }
+  .line {
+    position: fixed; left: 3.4vw; bottom: 5.6vh; margin: 0; padding: .32em .6em .36em; opacity: 0;
+    font: 700 3vw/1.12 "Gill Sans MT", "Gill Sans", "Trebuchet MS", sans-serif; color: #fff; background: #1c2466;
+  }
+  .line.top { left: 7.4vw; top: 8.5vh; bottom: auto; padding: 0; font-size: 3.9vw; color: #1c2466; background: none; }
+</style>
+<p class="line top" data-from="-1" data-to="2.35">Answers on Indian tax law,<br>tied to the page they came from.</p>
+<p class="line" data-from="3.2" data-to="5.15">Your PAN is masked first.</p>
+<p class="line" data-from="5.8" data-to="7.75">Then it finds the page.</p>
+<p class="line" data-from="8.5" data-to="10.75">The answer stays tied to it.</p>
+<script type="importmap">
+  { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+</script>
+<script type="module">
+import * as THREE from "three";
+import { Font } from "three/addons/loaders/FontLoader.js";
+import { TTFLoader } from "three/addons/loaders/TTFLoader.js";
+import { TextGeometry } from "three/addons/geometries/TextGeometry.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+// The whole film is a pure function of t (seconds), so render.mjs can step it frame by frame.
+const DURATION = 12;
+const BUFF = "#e2a336", INK = "#161d5c", TAPE = "#c3202f", PAPER = "#fffdf6", BRASS = "#d8a24a";
+
+const clamp = (x) => Math.min(1, Math.max(0, x));
+const smooth = (x) => { x = clamp(x); return x * x * x * (x * (6 * x - 15) + 10); };
+const seg = (t, a, b) => smooth((t - a) / (b - a));
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+
+/** Eased interpolation through keys [t, Vector3]. */
+function track(keys) {
+  return (t) => {
+    let i = 0;
+    while (i < keys.length - 2 && t >= keys[i + 1][0]) i++;
+    const [a, va] = keys[i], [b, vb] = keys[i + 1];
+    return va.clone().lerp(vb, seg(t, a, b));
+  };
+}
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(BUFF);
+scene.fog = new THREE.Fog(BUFF, 9, 17);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+const camera = new THREE.PerspectiveCamera(32, innerWidth / innerHeight, 0.1, 60);
+
+scene.add(new THREE.HemisphereLight("#fff6e0", "#c98a2a", 1.15));
+const sun = new THREE.DirectionalLight("#fff4dc", 2.0);
+sun.position.set(-5, 10, 6);
+sun.target.position.set(0, 0, 1.5);
+sun.castShadow = true;
+sun.shadow.mapSize.set(4096, 4096);
+sun.shadow.radius = 5;
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.02;
+Object.assign(sun.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: 1, far: 26 });
+scene.add(sun, sun.target);
+
+const desk = new THREE.Mesh(
+  new THREE.PlaneGeometry(80, 80),
+  new THREE.MeshStandardMaterial({ color: "#dd9a2c", roughness: 1, envMapIntensity: 0 }),
+);
+desk.rotation.x = -Math.PI / 2;
+desk.receiveShadow = true;
+scene.add(desk);
+
+// --- Paper -----------------------------------------------------------------------------------
+
+/** Wrap text on a canvas. Words between ⟦ ⟧ are kept together and their boxes returned. */
+function layout(g, text, x, y, width, lineHeight, paint = {}) {
+  const boxes = [];
+  const words = text.match(/⟦[^⟧]*⟧\S*|\S+/g);
+  const space = g.measureText(" ").width;
+  let cx = x;
+  for (const raw of words) {
+    const marked = raw.startsWith("⟦");
+    const [, inner, tail] = marked ? raw.match(/⟦(.*)⟧(.*)/) : [null, raw, ""];
+    const w = g.measureText(inner + tail).width;
+    if (cx + w > x + width) { cx = x; y += lineHeight; }
+    if (marked) boxes.push({ x: cx, y, w: g.measureText(inner).width, text: inner });
+    if (!(marked && paint.skipMarked)) {
+      g.fillStyle = marked ? paint.marked ?? g.fillStyle : paint.color ?? g.fillStyle;
+      g.fillText(inner, cx, y);
+    }
+    g.fillStyle = paint.color ?? g.fillStyle;
+    if (tail) g.fillText(tail, cx + g.measureText(inner).width, y);
+    cx += w + space;
+  }
+  return { boxes, y };
+}
+
+const PX = 620; // canvas pixels per world unit
+function sheet(w, h, draw, { curl = 0.03, color = PAPER } = {}) {
+  const c = document.createElement("canvas");
+  c.width = w * PX; c.height = h * PX;
+  const g = c.getContext("2d");
+  g.fillStyle = color;
+  g.fillRect(0, 0, c.width, c.height);
+  const marks = draw(g, c.width, c.height) ?? {};
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 16;
+  const geo = new THREE.PlaneGeometry(w, h, 24, 24).rotateX(-Math.PI / 2);
+  const p = geo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const u = p.getX(i) / w, v = p.getZ(i) / h;
+    p.setY(i, curl * (4 * u * u * u * u * 4 + 3 * Math.max(0, v) ** 3));
+  }
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map, roughness: 0.95, side: THREE.DoubleSide, envMapIntensity: 0.3 }));
+  mesh.castShadow = mesh.receiveShadow = true;
+  /** Canvas pixels -> local position on the sheet. */
+  mesh.userData.at = (px, py, lift = 0.012) => V(px / PX - w / 2, lift, py / PX - h / 2);
+  mesh.userData.marks = marks;
+  return mesh;
+}
+
+const texts = await (await fetch("pages.json")).json();
+const PAGE = [1.75, 2.4];
+
+function docPage(title, body, extra) {
+  return sheet(...PAGE, (g, w) => {
+    const m = 105;
+    g.textAlign = "center"; g.fillStyle = "#222";
+    g.font = "36px 'Times New Roman'";
+    g.fillText("GOVERNMENT OF INDIA", w / 2, 130);
+    g.font = "bold 58px 'Times New Roman'";
+    let y = 215;
+    for (const line of title) { g.fillText(line, w / 2, y); y += 66; }
+    g.textAlign = "left";
+    if (extra) return extra(g, w, m, y);
+    g.font = "33px 'Times New Roman'";
+    layout(g, body, m, y + 25, w - 2 * m, 43, { color: "#333" });
+  }, { curl: 0.02 + Math.random() * 0.02 });
+}
+
+const others = [
+  [["Income-tax Act, 2025"], "ita-2025", -3.7, 2.3, 0.22],
+  [["Central Goods and Services", "Tax Act, 2017"], "cgst-act-2017", 3.9, 5.6, -0.2],
+  [["NOTIFICATION", "No. 13/2020 - Central Tax"], "cgst-notif-13-2020-ct", 3.55, 2.75, 0.12],
+  [["NOTIFICATION", "No. 5/2021 - Central Tax"], "cgst-notif-05-2021-ct", 1.65, 1.95, -0.1],
+  [["NOTIFICATION", "No. 70/2019 - Central Tax"], "cgst-notif-70-2019-ct", -0.4, 1.7, 0.14],
+  [["NOTIFICATION", "No. 1/2017 (Rate)"], "cgst-notif-01-2017-rate", -4.3, 5.1, -0.16],
+  [["NOTIFICATION", "No. 4/2017 (Rate)"], "cgst-notif-04-2017-rate", 5.7, 3.7, 0.25],
+  [["NOTIFICATION", "No. 11/2017 (Rate)"], "cgst-notif-11-2017-rate", -5.7, 3.2, -0.3],
+  [["NOTIFICATION", "No. 12/2017 (Rate)"], "cgst-notif-12-2017-rate", -2.0, 1.4, -0.22],
+  [["NOTIFICATION", "No. 13/2017 (Rate)"], "cgst-notif-13-2017-rate", 5.4, 1.4, -0.08],
+];
+others.forEach(([title, key, x, z, ry], i) => {
+  const p = docPage(title, texts[key]);
+  p.position.set(x, 0.008 + i * 0.006, z);
+  p.rotation.y = ry;
+  scene.add(p);
+});
+
+const source = docPage(["NOTIFICATION", "No. 10/2023 - Central Tax"], "", (g, w, m, y) => {
+  g.font = "36px 'Times New Roman'";
+  g.textAlign = "right"; g.fillText("New Delhi, the 10th May, 2023", w - m, y + 10); g.textAlign = "left";
+  let r = layout(g, "G.S.R.....(E).- In exercise of the powers conferred by sub-rule (4) of rule 48 of the Central Goods and Services Tax Rules, 2017, the Government, on the recommendations of the Council, hereby makes the following further amendment in the notification of the Government of India in the Ministry of Finance (Department of Revenue), No. 13/2020 - Central Tax, dated the 21st March, 2020, namely:-", m, y + 80, w - 2 * m, 46, { color: "#222" });
+  g.font = "bold 46px 'Times New Roman'";
+  r = layout(g, "In the said notification, in the first paragraph, with effect from the 1st day of August, 2023, for the words \"ten crore rupees\", the words ⟦\"five crore rupees\"⟧ shall be substituted.", m, r.y + 90, w - 2 * m, 58, { color: "#111" });
+  g.font = "36px 'Times New Roman'"; g.fillStyle = "#222";
+  g.fillText("[F. No. CBIC-20021/1/2023-GST]", m, r.y + 95);
+  return { key: r.boxes[0] };
+});
+source.rotation.y = -0.05;
+scene.add(source);
+
+// A strip of highlighter over the words that answer the question.
+const k = source.userData.marks.key;
+const marker = new THREE.Mesh(
+  new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).translate(0.5, 0, 0),
+  new THREE.MeshBasicMaterial({ color: "#ffc62e", blending: THREE.MultiplyBlending, premultipliedAlpha: true, transparent: true, depthWrite: false }),
+);
+marker.position.copy(source.userData.at(k.x - 8, k.y - 14, 0.014));
+source.add(marker);
+
+const SLIP = [2.75, 1.2];
+const slipFont = "'Gill Sans MT','Gill Sans',sans-serif";
+const question = sheet(...SLIP, (g, w) => {
+  g.fillStyle = "#6a6f98"; g.font = `52px ${slipFont}`;
+  g.fillText("You ask", 100, 130);
+  g.font = `92px ${slipFont}`;
+  const r = layout(g, "My PAN is ⟦ ABCPE1234F ⟧ and my company's GST turnover is Rs 7 crore. Do we have to generate e-invoices now?", 100, 270, w - 170, 140, { color: INK, skipMarked: true });
+  return { pan: r.boxes[0] };
+}, { curl: 0.012 });
+scene.add(question);
+
+// The PAN sits on its own tile. The tile turns over to show what the LLM is given instead.
+function tileFace(text, bg, fg, w, h) {
+  const c = document.createElement("canvas");
+  c.width = w * PX; c.height = h * PX;
+  const g = c.getContext("2d");
+  g.fillStyle = bg; g.fillRect(0, 0, c.width, c.height);
+  g.fillStyle = fg; g.textAlign = "center"; g.textBaseline = "middle";
+  let size = 88;
+  do { g.font = `bold ${size--}px ${slipFont}`; } while (g.measureText(text).width > c.width - 24);
+  g.fillText(text, c.width / 2, c.height / 2 + 4);
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 16;
+  return new THREE.MeshStandardMaterial({ map, roughness: 0.8, envMapIntensity: 0.3 });
+}
+const pan = question.userData.marks.pan;
+const TILE = [(pan.w - 16) / PX, 0.05, 108 / PX];
+const edge = new THREE.MeshStandardMaterial({ color: INK, roughness: 0.7 });
+const under = tileFace("<IN_PAN_1>", INK, "#ffffff", TILE[0], TILE[2]);
+const tile = new THREE.Mesh(new THREE.BoxGeometry(...TILE), [
+  edge, edge, tileFace("ABCPE1234F", "#ffd9d2", "#a3101f", TILE[0], TILE[2]), under, edge, edge,
+]);
+tile.castShadow = true;
+tile.position.copy(question.userData.at(pan.x + pan.w / 2, pan.y - 30, 0.04));
+question.add(tile);
+
+const answer = sheet(...SLIP, (g, w, h) => {
+  g.fillStyle = "#6a6f98"; g.font = `52px ${slipFont}`;
+  g.fillText("TaxLens answers", 100, 130);
+  g.font = `80px ${slipFont}`;
+  const r = layout(g, "Since your company's GST turnover is Rs 7 crore, which exceeds the Rs 5 crore threshold, you are required to generate e-invoices ⟦[S3]⟧.", 100, 238, w - 170, 108, { color: INK, marked: TAPE });
+  g.fillStyle = "#6a6f98"; g.font = `50px ${slipFont}`;
+  g.fillText("S3: Notification No. 10/2023-Central Tax, page 1", 100, h - 62);
+  return { cite: r.boxes[0] };
+}, { curl: 0.012 });
+scene.add(answer);
+
+// --- Title -----------------------------------------------------------------------------------
+
+const font = new Font(new TTFLoader().parse(await (await fetch("/title.ttf")).arrayBuffer()));
+const titleGeo = new TextGeometry("TaxLens", {
+  font, size: 1.72, depth: 0.5, curveSegments: 10,
+  bevelEnabled: true, bevelThickness: 0.035, bevelSize: 0.025, bevelSegments: 4,
+});
+titleGeo.computeBoundingBox();
+const tb = titleGeo.boundingBox;
+titleGeo.translate(-(tb.min.x + tb.max.x) / 2, -tb.min.y, 0);
+const title = new THREE.Mesh(titleGeo, [
+  new THREE.MeshStandardMaterial({ color: INK, roughness: 0.55 }),
+  new THREE.MeshStandardMaterial({ color: TAPE, roughness: 0.7 }),
+]);
+title.scale.setScalar(7.6 / (tb.max.x - tb.min.x));
+title.position.set(0, 0, -3);
+title.castShadow = title.receiveShadow = true;
+scene.add(title);
+
+// --- Lens ------------------------------------------------------------------------------------
+
+const R = 0.92;
+const lens = new THREE.Group();
+const brass = new THREE.MeshStandardMaterial({ color: BRASS, metalness: 1, roughness: 0.24, envMapIntensity: 3.2 });
+const dark = new THREE.MeshStandardMaterial({ color: "#241a16", roughness: 0.35, envMapIntensity: 1.5 });
+const ring = new THREE.Mesh(new THREE.TorusGeometry(R + 0.04, 0.075, 24, 96), brass);
+const ferrule = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.095, 0.34, 32), brass);
+ferrule.position.y = -(R + 0.25);
+const profile = [[0, 0], [0.085, 0], [0.1, 0.1], [0.115, 0.6], [0.14, 1.15], [0.12, 1.36], [0.06, 1.45], [0, 1.46]];
+const handle = new THREE.Mesh(new THREE.LatheGeometry(new THREE.SplineCurve(profile.map((p) => new THREE.Vector2(...p))).getPoints(50), 40), dark);
+handle.rotation.x = Math.PI;
+handle.position.y = -(R + 0.42);
+const stem = new THREE.Group();
+stem.add(ferrule, handle);
+lens.add(ring, stem);
+lens.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+scene.add(lens);
+
+const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+const behind = new THREE.WebGLRenderTarget(size.x * 1.5, size.y * 1.5, { type: THREE.HalfFloatType, samples: 4 });
+const glassMat = new THREE.ShaderMaterial({
+  uniforms: { behind: { value: behind.texture }, size: { value: size }, centre: { value: new THREE.Vector2() }, zoom: { value: 1.6 } },
+  vertexShader: `varying vec2 p; void main(){ p = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
+  fragmentShader: `
+    uniform sampler2D behind; uniform vec2 size, centre; uniform float zoom; varying vec2 p;
+    void main(){
+      vec2 uv = gl_FragCoord.xy / size;
+      float r = length(p) / ${R.toFixed(3)};
+      float bend = mix(1. / zoom, 1.12, smoothstep(.72, 1., r) * .75);
+      vec2 d = uv - centre;
+      float ca = .012 * r * r * r;
+      vec3 c = vec3(texture2D(behind, centre + d * (bend - ca)).r,
+                    texture2D(behind, centre + d * bend).g,
+                    texture2D(behind, centre + d * (bend + ca)).b);
+      c = mix(c, c * vec3(.62, .66, .78), smoothstep(.82, 1., r) * .7);
+      float glint = smoothstep(.09, 0., abs(length(p - vec2(.16, -.2)) - .98)) * smoothstep(.1, .8, dot(normalize(p + 1e-4), normalize(vec2(-1., 1.))));
+      c += vec3(1., .98, .9) * glint * .55 + .015;
+      gl_FragColor = vec4(c, 1.);
+      #include <colorspace_fragment>
+    }`,
+});
+const glass = new THREE.Mesh(new THREE.CircleGeometry(R, 96), glassMat);
+lens.add(glass);
+
+// --- Red tape --------------------------------------------------------------------------------
+
+const TAPE_N = 160;
+const tapeGeo = new THREE.BufferGeometry();
+tapeGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array((TAPE_N + 1) * 6), 3));
+tapeGeo.setIndex(Array.from({ length: TAPE_N }, (_, i) => [2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2]).flat());
+const tape = new THREE.Mesh(tapeGeo, new THREE.MeshStandardMaterial({ color: TAPE, roughness: 0.85, side: THREE.DoubleSide, envMapIntensity: 0.3 }));
+tape.castShadow = true;
+tape.frustumCulled = false;
+scene.add(tape);
+
+function layTape(a, b, grown) {
+  tape.visible = grown > 0.001;
+  const mid = a.clone().lerp(b, 0.5);
+  const curve = new THREE.CatmullRomCurve3([
+    a, a.clone().lerp(b, 0.12).add(V(0, 0.16, 0.1)), mid.add(V(0, 0.42, 0.62)), a.clone().lerp(b, 0.88).add(V(0, 0.2, 0.1)), b,
+  ]);
+  const pos = tapeGeo.attributes.position;
+  for (let i = 0; i <= TAPE_N; i++) {
+    const u = (i / TAPE_N) * grown;
+    const p = curve.getPoint(u), d = curve.getTangent(u);
+    const side = V(-d.z, 0.35 * Math.sin(u * 7), d.x).normalize().multiplyScalar(0.045);
+    pos.setXYZ(2 * i, p.x + side.x, p.y + side.y, p.z + side.z);
+    pos.setXYZ(2 * i + 1, p.x - side.x, p.y - side.y, p.z - side.z);
+  }
+  pos.needsUpdate = true;
+  tapeGeo.computeVertexNormals();
+}
+
+// --- Film ------------------------------------------------------------------------------------
+
+const SOURCE_AT = V(1.72, 0.09, 4.95);
+source.position.copy(SOURCE_AT);
+source.updateMatrixWorld();
+const target = source.localToWorld(source.userData.at(k.x + k.w / 2, k.y - 14));
+
+const camPos = track([[0, V(0.5, 1.7, 5.35)], [2.2, V(-0.4, 1.62, 5.2)], [3.3, V(-1.45, 3.9, 6.75)], [5.0, V(-1.35, 3.75, 6.65)],
+  [6.1, V(1.75, 3.35, 7.35)], [7.6, V(1.7, 3.15, 7.2)], [8.6, V(0.05, 6.35, 8.0)], [10.7, V(0.1, 6.1, 7.85)], [12, V(0.5, 1.7, 5.35)]]);
+const camLook = track([[0, V(0, 1.12, -3)], [2.2, V(0, 1.12, -3)], [3.3, V(-1.4, 0, 4.22)], [5.0, V(-1.35, 0, 4.22)],
+  [6.1, V(1.72, 0, 5.15)], [7.6, V(1.72, 0, 5.15)], [8.6, V(0.12, 0, 5.12)], [10.7, V(0.12, 0, 5.12)], [12, V(0, 1.12, -3)]]);
+const lensPos = track([[0, V(2.3, 1.0, -0.6)], [1.25, V(0.85, 1.0, -0.6)], [2.4, V(2.5, 1.0, -0.6)], [3.5, V(4.2, 1.5, 2.2)], [4.9, V(3.6, 1.0, 2.6)],
+  [6.2, target.clone().add(V(0, 0.62, 0.1))], [7.7, target.clone().add(V(0.05, 0.6, 0.1))], [8.7, V(4.2, 0.5, 5.75)], [10.7, V(4.2, 0.5, 5.75)], [12, V(2.3, 1.0, -0.6)]]);
+const lines = [...document.querySelectorAll(".line")];
+
+function render(t) {
+  t = ((t % DURATION) + DURATION) % DURATION;
+  camera.position.copy(camPos(t));
+  camera.lookAt(camLook(t));
+  camera.updateMatrixWorld();
+
+  const qIn = seg(t, 2.3, 3.2);
+  question.position.set(-1.38, 0.085 + 1.2 * (1 - qIn), 4.2 + 3.2 * (1 - qIn));
+  question.rotation.set(-0.5 * (1 - qIn), 0.035 + 0.5 * (1 - qIn), 0);
+  const flip = seg(t, 3.75, 4.45);
+  tile.rotation.x = Math.PI * flip;
+  tile.position.y = 0.04 + 0.24 * Math.sin(Math.PI * flip);
+
+  marker.scale.set(((k.w + 16) / PX) * seg(t, 6.35, 7.1) + 1e-4, 1, 56 / PX);
+
+  const aIn = seg(t, 7.7, 8.7);
+  answer.position.set(-1.38 - 3.5 * (1 - aIn), 0.09 + 0.8 * (1 - aIn), 5.62 + 1.2 * (1 - aIn));
+  answer.rotation.y = -0.03 + 0.7 * (1 - aIn);
+  answer.updateMatrixWorld();
+  const c = answer.userData.marks.cite;
+  layTape(answer.localToWorld(answer.userData.at(c.x + c.w + 6, c.y - 26, 0.02)), source.localToWorld(source.userData.at(k.x - 6, k.y - 14, 0.03)), seg(t, 8.75, 9.7));
+
+  lens.position.copy(lensPos(t));
+  const flat = seg(t, 2.3, 3.4) - seg(t, 10.8, 11.9);
+  lens.rotation.set(-Math.PI / 2 * flat * 0.94, 0, 0.62 + 1.75 * (1 - flat) + 0.1 * Math.sin((t / DURATION) * Math.PI * 4));
+
+  for (const el of lines) {
+    const from = +el.dataset.from, to = +el.dataset.to;
+    const back = from < 0 ? seg(t, 11.35, 11.9) : 0;
+    el.style.opacity = Math.max(back, Math.min(seg(t, from, from + 0.3), 1 - seg(t, to - 0.3, to)));
+  }
+
+  lens.updateMatrixWorld();
+  const ndc = lens.position.clone().project(camera);
+  glassMat.uniforms.centre.value.set(ndc.x / 2 + 0.5, ndc.y / 2 + 0.5);
+  lens.visible = false;
+  renderer.setRenderTarget(behind);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  lens.visible = true;
+  renderer.render(scene, camera);
+}
+
+window.DURATION = DURATION;
+window.renderAt = render;
+await document.fonts.ready;
+if (!new URLSearchParams(location.search).has("step")) {
+  const start = performance.now();
+  renderer.setAnimationLoop(() => render((performance.now() - start) / 1000));
+}
+window.ready = true;
+</script>
